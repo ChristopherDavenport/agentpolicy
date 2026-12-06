@@ -5,6 +5,11 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Dependencies: requires agenttool v0.0.31, up from v0.0.30, agentturn
+  v0.0.44, up from v0.0.38, and openresponses v0.0.22, up from v0.0.19.
+
 ## v0.0.20 - 2026-11-06
 
 - Changed: RFC 0001 is draft 0.5, with a "Changes since 0.4" section.
