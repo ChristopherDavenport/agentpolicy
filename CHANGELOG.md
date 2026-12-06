@@ -5,6 +5,24 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed: a call whose subjects, or a hook's rewrite's, could not be
+  evaluated (its splitter, facts claim or a constraint source failed)
+  no longer holds the calls of its batch, in either order; v0.0.17
+  (#83) held them in both. The call is blocked, `<tool> call could not
+  be evaluated: <error>`, and nobody is asked about a blocked call, so
+  the held calls waited on an answer nobody could give and the run
+  ended `input_required` on nothing a person could answer. Its block is
+  kept for the batch, read as a sibling or decided itself, so the
+  call's own decision is the reading the hold made, even if the failure
+  would since have passed, and its splitter runs once. A sibling whose
+  hook failed still holds the call and is read again, and so does a
+  failure while the decision's context is done, which says nothing
+  about the call; a call whose own evaluation failed under a done
+  context is not kept for its batch, so the next call reads it again.
+  Reason strings are unchanged. RFC 0001, The batch hold.
+
 ## v0.0.21 - 2026-12-05
 
 - Dependencies: requires agenttool v0.0.32, up from v0.0.30, agentturn

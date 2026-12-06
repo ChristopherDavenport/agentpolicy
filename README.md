@@ -168,8 +168,10 @@ answers by the release's rule: a plain decline refuses its own call
 alone, the held calls are released once every ask is answered, and an
 answer that stops the turn refuses them. The engine remembers nothing
 for a call settled this way. A question nobody answers, or a sibling
-that could not be read, defers the call and those held beside it as
-before.
+that could not be read, its hook having failed or its context being
+done, defers the call and those held beside it as before. A sibling
+whose splitter or constraint source failed is blocked, and holds
+nothing, since nobody is asked about it.
 
 A product's own before-tool-call hooks go to `WithHooks`, which folds
 their decisions into the engine's before the hold, strictest first: a

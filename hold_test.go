@@ -693,12 +693,18 @@ func TestDecideRemembersNoDeferralForANestedCall(t *testing.T) {
 	}
 }
 
-// TestASiblingThatCouldNotBeReadHolds checks that a sibling the batch
-// hold could not read, its splitter or a hook having failed, holds the
-// call, and that the failed reading is not kept: a later call of the
-// same batch reads the sibling again and, the failure passed, is not
-// held.
-func TestASiblingThatCouldNotBeReadHolds(t *testing.T) {
+// TestASiblingThatCouldNotBeEvaluated checks what the batch hold makes
+// of a sibling whose reading failed. One whose subjects, or a hook's
+// rewrite's, could not be evaluated is blocked and nobody is asked
+// about it, so it holds nothing, and its block is kept for the batch:
+// its own decision reads that block even though the failure has passed
+// by then, and the splitter or hook is not asked again. One that could
+// not be read at all, its hook having failed or its splitter having
+// failed while the decision's context was done, holds the call and is
+// not kept: a later call of the same batch reads it again and, the
+// failure passed, is not held, and the sibling's own decision reads it
+// as that later reading did.
+func TestASiblingThatCouldNotBeEvaluated(t *testing.T) {
 	command := func(args json.RawMessage) string {
 		c, _ := stringField(args, "command")
 		return c
@@ -710,32 +716,37 @@ func TestASiblingThatCouldNotBeReadHolds(t *testing.T) {
 		hook  func(failing bool) (*agentturn.ToolDecision, error)
 		// ctx is the context the first call is decided under.
 		ctx func() context.Context
+		// holds is whether the first call is held beside the sibling;
+		// blocked, for a sibling that does not hold, is the reason of
+		// the sibling's own decision, its kept block.
+		holds   bool
+		blocked string
 	}{
 		{name: "a splitter that fails once", split: func(_ context.Context, failing bool) error {
 			if failing {
 				return errors.New("the executor did not answer")
 			}
 			return nil
-		}},
+		}, blocked: "bash call could not be evaluated: the executor did not answer"},
 		{name: "a splitter whose context is done", split: func(ctx context.Context, _ bool) error {
 			return ctx.Err()
 		}, ctx: func() context.Context {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			return ctx
-		}},
+		}, holds: true},
 		{name: "a hook that fails once", hook: func(failing bool) (*agentturn.ToolDecision, error) {
 			if failing {
 				return nil, errors.New("the hook did not answer")
 			}
 			return nil, nil
-		}},
+		}, holds: true},
 		{name: "a hook's rewrite that cannot be split once", hook: func(failing bool) (*agentturn.ToolDecision, error) {
 			if failing {
 				return &agentturn.ToolDecision{Args: json.RawMessage(`{"command":"git log $(x)"}`)}, nil
 			}
 			return nil, nil
-		}},
+		}, blocked: "bash call could not be evaluated: command substitution is not supported"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -762,7 +773,9 @@ func TestASiblingThatCouldNotBeReadHolds(t *testing.T) {
 				hookReads++
 				return tt.hook(hookReads == 1)
 			}
-			e, err := Build(Policy{Allow: rules(t, "bash(git:*)"), Default: Ask()}, matchers, WithHooks(hook))
+			// The siblings are read with the tool the loop hands, so the
+			// sibling's own decision is the reading the hold kept.
+			e, err := Build(Policy{Allow: rules(t, "bash(git:*)"), Default: Ask()}, matchers, WithHooks(hook), WithTools(shellFixture.lookup))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -770,37 +783,61 @@ func TestASiblingThatCouldNotBeReadHolds(t *testing.T) {
 			if tt.ctx != nil {
 				first = tt.ctx()
 			}
-			infos := batch("run_1", "git status", "git log", "git diff")
+			infos := shellFixture.batch("run_1", "git status", "git log", "git diff")
 			d, err := e.Decide(first, infos[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d.Action != agentturn.Defer || d.Reason != "held for approval: allowed by bash(git:*)" {
-				t.Errorf("beside a sibling that could not be read: %+v", d)
+			if tt.holds {
+				if d.Action != agentturn.Defer || !d.Held || d.Reason != "held for approval: allowed by bash(git:*)" {
+					t.Errorf("beside a sibling that could not be read: %+v, want held", d)
+				}
+			} else if d.Action != agentturn.Allow || d.Held || d.Reason != "allowed by bash(git:*)" {
+				t.Errorf("beside a sibling that could not be evaluated: %+v, want allowed", d)
 			}
 			d, err = e.Decide(context.Background(), infos[2])
 			if err != nil {
 				t.Fatal(err)
 			}
 			if d.Action != agentturn.Allow || d.Reason != "allowed by bash(git:*)" {
-				t.Errorf("once the sibling can be read: %+v", d)
+				t.Errorf("the call after the sibling: %+v", d)
+			}
+			d, err = e.Decide(context.Background(), infos[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.holds {
+				if d.Action != agentturn.Allow || d.Reason != "allowed by bash(git:*)" {
+					t.Errorf("the sibling once it can be read: %+v", d)
+				}
+				return
+			}
+			if d.Action != agentturn.Block || d.Reason != tt.blocked {
+				t.Errorf("the sibling's own decision: %+v, want blocked with %q", d, tt.blocked)
+			}
+			if reads > 1 || hookReads > 1 {
+				t.Errorf("the sibling was read again: %d splits, %d hook calls", reads, hookReads)
 			}
 		})
 	}
 }
 
-// TestAnUnreadableSiblingHoldsInEitherOrder checks that a call beside
-// one whose subjects can never be evaluated is held whatever the
-// order of the batch (#83): read as a sibling first, the unreadable
-// call holds the call before it, and decided first, its failed
-// reading is kept for the batch as asking, so it holds the call after
-// it too.
-func TestAnUnreadableSiblingHoldsInEitherOrder(t *testing.T) {
+// TestAnUnevaluableSiblingHoldsNothingInEitherOrder checks that a call
+// beside one whose subjects can never be evaluated runs whatever the
+// order of the batch: the unevaluable call is blocked and nobody is
+// asked about it, so holding the call beside it waited on an answer
+// nobody could give (#83 held it in either order). Read as a sibling
+// first, the unevaluable call is kept as its block; decided first, its
+// block is kept as not asking. Its own reason is the same either way,
+// and its splitter runs once.
+func TestAnUnevaluableSiblingHoldsNothingInEitherOrder(t *testing.T) {
 	ctx := context.Background()
+	splits := 0
 	matchers := map[string]ToolMatcher{"bash": {
 		Match: PrefixMatcher("command"),
 		Subjects: func(ctx context.Context, args json.RawMessage) ([]Subject, error) {
 			if c, _ := stringField(args, "command"); c == `echo "unterminated` {
+				splits++
 				return nil, errors.New("unterminated quote")
 			}
 			return shellSplit(ctx, args)
@@ -811,11 +848,14 @@ func TestAnUnreadableSiblingHoldsInEitherOrder(t *testing.T) {
 		{`echo "unterminated`, "git status"},
 	} {
 		t.Run(order[0], func(t *testing.T) {
-			e, err := Build(Policy{Allow: rules(t, "bash(git:*) bash(echo:*)"), Default: Ask()}, matchers)
+			splits = 0
+			var verdicts []Verdict
+			e, err := Build(Policy{Allow: rules(t, "bash(git:*) bash(echo:*)"), Default: Ask()}, matchers,
+				WithObserver(func(_ context.Context, v Verdict) { verdicts = append(verdicts, v) }), WithTools(shellFixture.lookup))
 			if err != nil {
 				t.Fatal(err)
 			}
-			infos := batch("run_1", order...)
+			infos := shellFixture.batch("run_1", order...)
 			decided := map[string]*agentturn.ToolDecision{}
 			for _, info := range infos {
 				d, err := e.Decide(ctx, info)
@@ -825,13 +865,89 @@ func TestAnUnreadableSiblingHoldsInEitherOrder(t *testing.T) {
 				c, _ := stringField(info.Args, "command")
 				decided[c] = d
 			}
-			if d := decided["git status"]; d.Action != agentturn.Defer || !d.Held {
-				t.Errorf("git status beside an unreadable call: %+v, want held", d)
+			if d := decided["git status"]; d.Action != agentturn.Allow || d.Held || d.Reason != "allowed by bash(git:*)" {
+				t.Errorf("git status beside an unevaluable call: %+v, want allowed", d)
 			}
-			if d := decided[`echo "unterminated`]; d.Action != agentturn.Block {
-				t.Errorf("the unreadable call: %+v, want blocked", d)
+			if d := decided[`echo "unterminated`]; d.Action != agentturn.Block || d.Held || d.Reason != "bash call could not be evaluated: unterminated quote" {
+				t.Errorf("the unevaluable call: %+v, want blocked", d)
+			}
+			if splits != 1 {
+				t.Errorf("the unevaluable call was split %d times, want once", splits)
+			}
+			if runs := e.Runs(); len(runs) != 0 {
+				t.Errorf("runs waiting on an answer: %v", runs)
+			}
+			if len(verdicts) != 2 {
+				t.Fatalf("verdicts = %+v", verdicts)
+			}
+			for _, v := range verdicts {
+				if v.Tool != "bash" || v.Held || v.By != ByPolicy {
+					t.Errorf("verdict %+v", v)
+				}
 			}
 		})
+	}
+}
+
+// shellFixture is a bash tool the loop hands and [WithTools] names, so a
+// call's own decision can be the reading made of it as a sibling.
+var shellFixture = toolFixture{agenttool.New("bash", "A shell", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil })}
+
+type toolFixture struct{ tool agenttool.Tool }
+
+func (f toolFixture) lookup(string) (agenttool.Tool, bool) { return f.tool, true }
+
+// batch is [batch] with every call handed f's tool.
+func (f toolFixture) batch(runID string, commands ...string) []agentturn.ToolCallInfo {
+	infos := batch(runID, commands...)
+	for i := range infos {
+		infos[i].Tool = f.tool
+	}
+	return infos
+}
+
+// TestAnOwnFailureUnderADoneContextIsNotKept checks that a call whose
+// own evaluation failed while the decision's context was done is
+// blocked, and neither held as asking for its batch nor kept as its
+// block: the failure says nothing about the call, so the next call of
+// the batch reads it again under its own context.
+func TestAnOwnFailureUnderADoneContextIsNotKept(t *testing.T) {
+	splits := 0
+	matchers := map[string]ToolMatcher{"bash": {
+		Match: PrefixMatcher("command"),
+		Subjects: func(ctx context.Context, args json.RawMessage) ([]Subject, error) {
+			if c, _ := stringField(args, "command"); c == "git log" {
+				splits++
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			return shellSplit(ctx, args)
+		},
+	}}
+	e, err := Build(Policy{Allow: rules(t, "bash(git:*)"), Default: Ask()}, matchers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	infos := batch("run_1", "git log", "git status")
+	d, err := e.Decide(done, infos[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != agentturn.Block || d.Reason != "bash call could not be evaluated: context canceled" {
+		t.Errorf("the call under a done context: %+v", d)
+	}
+	d, err = e.Decide(context.Background(), infos[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != agentturn.Allow || d.Held {
+		t.Errorf("the call after it: %+v, want allowed", d)
+	}
+	if splits != 2 {
+		t.Errorf("git log split %d times, want twice", splits)
 	}
 }
 
