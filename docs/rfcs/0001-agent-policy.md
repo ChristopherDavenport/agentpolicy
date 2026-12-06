@@ -665,7 +665,9 @@ the same ID, arguments and tool, in the same batch under the same rules
 and grant scope, the reading is the call's decision: the hold and the
 call then read one answer, even from a hook whose answer changes. A
 sibling read with no tool, or with another tool than the loop hands, is
-decided again. A reading that failed is not kept, as for the hold.
+decided again. A reading that could not be made, a hook having
+failed or the decision's context being done, is not kept, as for the
+hold.
 
 ### The batch hold
 
@@ -686,13 +688,17 @@ when there is none. So without a lookup, a call before a confined command that a
 bare ask rule names is held for it. A reading only ever moves toward
 asking within a batch: a sibling once read as asking stays so, and a
 call decided twice is held at least as often as the first time, so it
-never runs beside an ask. A sibling that could not be read, because a
-hook failed or its subjects could not be evaluated, reads as asking,
-so the call beside it is held; a sibling a rule blocks does not ask.
-A call whose own decision is blocked because its subjects could not
-be evaluated reads as asking for the rest of its batch too, so the
-calls after it are held as the calls before it were: whether a batch
-holds does not depend on the order of its calls.
+never runs beside an ask. A sibling a rule blocks does not ask, and
+neither does a sibling whose subjects, or a hook's rewrite's, could
+not be evaluated: it is blocked, and nobody is asked about a blocked
+call, so holding the calls beside it would wait on an answer nobody
+can give. Its block is its reading for the batch, read as a sibling or
+decided itself, so whether a batch holds does not depend on the order
+of its calls, and the call is decided as its siblings read it. A
+sibling that could not be read, because a hook failed or because its
+evaluation failed while the decision's context was done, which says
+nothing about the call, reads as asking, so the call beside it is
+held, and that reading is not kept.
 
 A batch is identified by its run, its turn, every call's ID, name and
 arguments, and the rules in force, the grant scope of the decision's
@@ -1065,7 +1071,8 @@ made in the run carries the subject and the held mark its deferral
 would have, and the verdict of an answer names no rule.
 
 Nothing is remembered for a call decided this way. A question nobody
-answers, or a call of the batch that could not be read, leaves the
+answers, or a call of the batch that could not be read (a hook having
+failed, or its context being done), leaves the
 held calls deferred with it, unless an answer has stopped the turn;
 they wait for the run's end, for a release.
 

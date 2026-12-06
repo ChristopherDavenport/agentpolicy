@@ -39,9 +39,11 @@ import (
 // or a question is cancelled or cannot be asked, the call is deferred
 // as without the option, and so is every call held beside it while no
 // answer has stopped the turn: they wait for the run's end, for
-// [Engine.Release]. A batch a call of which could not be read, its
-// splitter or a hook having failed, holds its allowed calls the same
-// way, so a run can still end on held calls. A nested call is settled
+// [Engine.Release]. A batch a call of which could not be read, a hook
+// having failed or its evaluation having failed while the decision's
+// context was done, holds its allowed calls the same way, so a run can
+// still end on held calls; a call whose splitter or constraint source
+// failed is blocked and holds nothing. A nested call is settled
 // by the loop with the invoking tool's elicitor already, and is
 // decided as without the option.
 func WithAskInRun() Option {

@@ -384,7 +384,10 @@ func WithHooks(fns ...func(context.Context, agentturn.ToolCallInfo) (*agentturn.
 // call is released with. A claim is asked under the decision's context
 // and kept for its batch, so the hold and the call's own decision read
 // one claim, asked once per call per batch for the tool [WithTools]
-// names; a claim that failed is asked again. A registered splitter is
+// names; a claim that failed is not kept, though the block it made is
+// kept for the batch as a failed splitter's is (see [Engine.Decide]),
+// unless it failed while the decision's context was done, and then the
+// claim is asked again. A registered splitter is
 // the host's override, and the claim is not read for its tool.
 func WithFacts() Option {
 	return func(e *Engine) { e.noFacts = false }
@@ -415,7 +418,9 @@ func WithoutFacts() Option {
 //
 // A source that fails blocks the call as a failed splitter does, with
 // the reason "<tool> call could not be evaluated: <error>", and a
-// sibling it fails for reads as asking. Its subjects are part of the
+// sibling it fails for reads as that block, holding nothing beside it,
+// since nobody is asked about a blocked call; only a failure while the
+// decision's context is done reads as asking. Its subjects are part of the
 // call's reading, kept for the batch as a splitter's are, so a source
 // is asked at most once per call of a batch when the reading is reused
 // (see [WithHooks]). Each WithConstraints adds its sources after those
@@ -931,7 +936,13 @@ func (e *Engine) BeforeToolCall() func(context.Context, agentturn.ToolCallInfo) 
 // the hook for every call of the batch before any executes, so the
 // engine sees the ask wherever it sits in the batch. [Engine.Release]
 // answers the held calls once the asked ones are answered. A blocked
-// call is blocked whatever its batch holds.
+// call is blocked whatever its batch holds, and holds nothing, since
+// nobody is asked about it: a call whose splitter, constraint source
+// or rewrite could not be evaluated included, in either order of the
+// batch, and the block is kept for the batch, so the call is decided
+// as its siblings read it. A sibling that could not be read, its hook
+// having failed or its evaluation having failed while the decision's
+// context was done, still holds the call, and is read again later.
 //
 // A call the tool says runs confined is not asked about by a bare ask
 // rule naming its tool; [WithConfinement] says how that is read.
@@ -979,9 +990,12 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 	// A call the engine already read as a sibling, with the tool the
 	// loop now hands it, is decided by that reading: the hooks are not
 	// asked again, and the hold and the call read one answer.
-	out, failed := agentturn.ToolDecision{}, false
+	// A reading that failed, kept or made now, is a block nobody is asked
+	// about; one made now under a done context says nothing about the
+	// call (unread) and is not kept.
+	out, failed, unread := agentturn.ToolDecision{}, false, false
 	if r, ok := e.siblingReading(info, a); ok {
-		out = r.out
+		out, failed = r.out, r.failed
 		v.Action, v.Rule, v.Reason, v.Subject, v.Confined, v.By = r.verdict.Action, r.verdict.Rule, r.verdict.Reason, r.verdict.Subject, r.verdict.Confined, r.verdict.By
 	} else {
 		var err error
@@ -989,6 +1003,7 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 		if err != nil {
 			return nil, err
 		}
+		unread = failed && ctx.Err() != nil
 	}
 	d := deferredCall{info: info, args: out.Args}
 	if out.Args != nil {
@@ -996,10 +1011,10 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 		d.info.Args = out.Args
 	}
 	var mine *reading
-	if !failed {
-		mine = &reading{tool: info.Tool, args: info.Args, own: true, out: out, verdict: v}
+	if !unread {
+		mine = &reading{tool: info.Tool, args: info.Args, own: true, out: out, verdict: v, failed: failed}
 	}
-	held := e.batchAsks(ctx, a, info, v.Action, failed, mine)
+	held := e.batchAsks(ctx, a, info, v.Action, unread, mine)
 	if e.askInRun && info.Parent == "" {
 		if decided, ok := e.askedInRun(ctx, a, info, &v, out, held); ok {
 			e.waitReported(ctx, a.queued)
@@ -1301,12 +1316,16 @@ const keptBatches = 256
 // hooks folded: the verdict, the decision's note, Terminate and
 // rewritten arguments, and the tool and arguments it was read with.
 // own is set for the reading of the call the loop handed the hook,
-// with its own tool; it is unset for a sibling's. A reading that
-// failed is never kept.
+// with its own tool; it is unset for a sibling's. failed is set for a
+// block because the call's subjects, or a rewrite's, could not be
+// evaluated, which is kept like any other block; a reading whose hook
+// failed, or that failed while the decision's context was done, is
+// never kept.
 type reading struct {
 	tool    agenttool.Tool
 	args    json.RawMessage
 	own     bool
+	failed  bool
 	out     agentturn.ToolDecision
 	verdict Verdict
 }
@@ -1378,20 +1397,29 @@ func sameTool(a, b agenttool.Tool) bool {
 // reading only ever moves toward asking: a call whose own decision
 // asks is kept as asking whatever it was first read as, and one first
 // read as asking stays so, so a call decided twice is held at least as
-// often as the first time and never runs beside an ask. A sibling that
-// could not be read, its hook or its splitter having failed, holds the
-// call and is not kept: the failure may pass, as a cancelled context or
-// a remote executor that did not answer does, so the next call of the
-// batch reads it again. A call whose own decision could not be
-// evaluated, blocked because its splitter or a rewrite's failed
-// (failed), is kept as asking: read first as a sibling it held the
-// calls before it, so it holds the calls after it too, and whether the
-// batch holds does not depend on the order of its calls.
+// often as the first time and never runs beside an ask.
 //
-// The readings are kept too, mine for the call's own when it did not
-// fail, so the loop's own decision of a sibling read here is that
+// The hold exists so a person's answer to an ask can stop the calls
+// beside it before they run. A call whose subjects, or a rewrite's,
+// could not be evaluated, its splitter or a constraint source having
+// failed, is blocked and nobody is asked about it, so it holds nothing:
+// read as a sibling it is kept as the block its own decision makes, and
+// decided first its block is kept as not asking, so whether the batch
+// holds does not depend on the order of its calls (#83 held instead,
+// and a run ended waiting on an answer nobody was asked for). The
+// failure is kept even if it might pass: the call's own decision reads
+// the kept block, so the call is blocked as the hold read it. A failure
+// while the decision's context is done says nothing about the call, so
+// a sibling read then holds the call, as one whose hook failed does,
+// and neither is kept: the next call of the batch reads it again. A
+// call whose own decision failed under a done context (unread) is not
+// kept either, asking or reading, so the next call of the batch reads
+// it as a sibling under its own context.
+//
+// The readings are kept too, mine for the call's own unless it is
+// unread, so the loop's own decision of a sibling read here is that
 // reading ([Engine.siblingReading]) and the hooks run once per call.
-func (e *Engine) batchAsks(ctx context.Context, a active, info agentturn.ToolCallInfo, own agentturn.ToolAction, failed bool, mine *reading) bool {
+func (e *Engine) batchAsks(ctx context.Context, a active, info agentturn.ToolCallInfo, own agentturn.ToolAction, unread bool, mine *reading) bool {
 	if len(info.Batch) < 2 || info.Call == nil {
 		return false
 	}
@@ -1399,8 +1427,8 @@ func (e *Engine) batchAsks(ctx context.Context, a active, info agentturn.ToolCal
 	key := batchKey(info, a.gen, a.scope)
 	e.mu.Lock()
 	b := e.batchFor(key, info.RunID, len(info.Batch))
-	if self >= 0 {
-		b.asks[self] = b.asks[self] || own == agentturn.Defer || failed
+	if self >= 0 && !unread {
+		b.asks[self] = b.asks[self] || own == agentturn.Defer
 		if _, read := b.readings[self]; mine != nil && !read && info.Parent == "" {
 			b.readings[self] = *mine
 		}
@@ -1419,7 +1447,8 @@ func (e *Engine) batchAsks(ctx context.Context, a active, info agentturn.ToolCal
 		}
 		ask, ok := known[i]
 		if !ok {
-			// A sibling that could not be read asks, and is not kept.
+			// A sibling that could not be read, its hook having failed
+			// or its context being done, asks, and is not kept.
 			r, read := e.readSibling(ctx, a, info, key, i)
 			ask = !read || r.verdict.Action == agentturn.Defer
 			if read {
@@ -1498,9 +1527,13 @@ func (e *Engine) batchDecided(key string, self, n int) {
 // batch, key naming the batch: the one kept for it, its own decision's
 // or an earlier sibling reading's, or else one made now as Decide would
 // decide it, the hooks included, with the tool [WithTools] names, and
-// kept. ok is false for a sibling that could not be read, a hook having
-// failed or its subjects not evaluated, which is not kept, since the
-// failure may pass. A sibling a rule blocks is read, and kept.
+// kept. A sibling a rule blocks is read, and kept, and so is one whose
+// subjects could not be evaluated, its splitter, a constraint source
+// or a rewrite's split having failed: it is the block the call's own
+// decision makes, which nobody is asked about. ok is false for a
+// sibling that could not be read, a hook having failed or its
+// evaluation having failed while ctx was done, which says nothing
+// about the call; it is not kept, since the failure may pass.
 func (e *Engine) readSibling(ctx context.Context, a active, info agentturn.ToolCallInfo, key string, i int) (r reading, ok bool) {
 	e.mu.Lock()
 	if b := e.batches[key]; b != nil {
@@ -1514,10 +1547,10 @@ func (e *Engine) readSibling(ctx context.Context, a active, info agentturn.ToolC
 	sib := agentturn.ToolCallInfo{RunID: info.RunID, Turn: info.Turn, Call: c, Tool: e.sibling(ctx, c.Name), Args: callArgs(c), Batch: info.Batch, Index: i}
 	v := Verdict{RunID: info.RunID, Turn: info.Turn, CallID: c.CallID, Tool: c.Name, By: ByPolicy}
 	out, failed, err := e.evaluate(ctx, a, sib, &v)
-	if err != nil || failed {
+	if err != nil || failed && ctx.Err() != nil {
 		return reading{}, false
 	}
-	r = reading{tool: sib.Tool, args: sib.Args, out: out, verdict: v}
+	r = reading{tool: sib.Tool, args: sib.Args, failed: failed, out: out, verdict: v}
 	e.mu.Lock()
 	if b := e.batchFor(key, info.RunID, len(info.Batch)); b != nil {
 		if _, kept := b.readings[i]; !kept {
