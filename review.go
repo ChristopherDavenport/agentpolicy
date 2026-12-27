@@ -301,6 +301,15 @@ func cleanReason(reason string) string {
 // naming the call, and the front asks the person and passes theirs with
 // these to [Engine.Release].
 //
+// Two limits: agentturn's decision has no field that says whose a call is
+// to answer. What a reviewer left to the person is known by the text of
+// the deferral's reason, so when the engine no longer keeps the call and
+// the record or the host lost that text, the call is reviewed. And r is
+// asked about every other call that waits, a person's own included: one
+// an ask rule of a source ranked above 0, a [WithHooks] hook or a
+// constraint asks about. A host that needs a person's ask to stay a
+// person's uses [WithReviewer], which is never asked about those.
+//
 // Answers completes with [Engine.Release], so a pending call it could
 // not answer is [ErrUnanswered], returned with the answers and joined
 // with [ErrDenialBound] when both hold.

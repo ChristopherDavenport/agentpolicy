@@ -285,9 +285,10 @@ func about(end *agentturn.RunEnd, callID string) string {
 // policy as its decider, or that is the approval [Engine.Release] built,
 // by whoever allowed the call and with its reason; any other answer the
 // front gave a held call reports nothing, since the front's own decision
-// is its record. A person's answer, one by [ByHuman] and by no other
-// word, to a call the [DenialBound] sent them ([Verdict.AtBound]) starts
-// the conversation's count again.
+// is its record. A person's answer, one by [ByHuman] or by nobody, which
+// agentturn takes for the user's, to a call the [DenialBound] sent them
+// ([Verdict.AtBound]) starts the conversation's count again; an answer by
+// any other word does not.
 //
 // A call next still lists as pending did not run: a Resume whose run
 // failed before it took the answers returns an end with the calls
@@ -333,8 +334,9 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		settled = append(settled, a.CallID)
 		d, held := e.heldCall(end.RunID, p)
 		// A person who answers the call the bound sent them starts the
-		// count again.
-		atBound = atBound || d.verdict.AtBound && a.By == ByHuman
+		// count again. An answer by nobody is the user's, as agentturn
+		// reads one; the engine builds none.
+		atBound = atBound || d.verdict.AtBound && (a.By == ByHuman || a.By == "")
 		if r, ok := e.takeAnswered(end.RunID, a.CallID); ok {
 			// The verdict is the answer Answers gave; resumed with
 			// another, the front decided, and its decision is its record.

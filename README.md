@@ -416,8 +416,8 @@ hook asks about, and a deny is a deny. Each call is judged once.
 After three refusals in a row, or ten in the last fifty, calls go to the
 person, with `Verdict.AtBound` set, and with nobody there the run ends.
 The count is the conversation's, its grant scope, and starts again when
-a person answers, by `ByHuman`, or at `Engine.ResetReviews(ctx)`, for a
-new message of theirs. A person who looks at a blocked call and wants it run says so
+a person answers or at `Engine.ResetReviews(ctx)`, for a new message of
+theirs. A person who looks at a blocked call and wants it run says so
 with `Engine.ApproveOnce(ctx, call)`: the same tool with the same
 arguments is allowed once, whenever that is, and no rule is made.
 

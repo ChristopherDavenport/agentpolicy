@@ -692,6 +692,9 @@ no block. It is not a grant: it adds no rule, and a call allowed without
 it does not use it. It is used by the first reading of the call, a
 sibling's included, and a later reading of that same call is the same
 use, as when it was cut off before it ran and is decided again on resume.
+A call is the same when it is the one the loop holds and its ID, tool,
+arguments and grant scope are what they were; to run with arguments
+other than the model's or a hook's rewrite of them it is not.
 An unused approval does not expire: it ends when its scope is revoked.
 The approval is a verdict: allow, by `human`, the reason
 `approved once by a person`, the kind `approve_once`, and the call ID,
@@ -738,14 +741,18 @@ the reviewer denial bound was reached`. Every call after it that the
 reviewer would be asked about is deferred without asking it, with the
 last clause alone. Their verdicts are marked at the bound. A person's
 answer to such a call, given in the run or at its end, starts the count
-again, as the host's reset does. Only an answer by `human` is a
-person's: one that names nobody is not.
+again, as the host's reset does. A person's is an answer by `human` or
+by nobody, which agentturn RFC 0001 reads as the user's, and an answer
+the engine builds always names its decider. The bound is read before the
+reviewer is asked, so two agents that share a scope and are reviewed at
+the same time MAY pass it by one.
 
 What the reviewer left to the person is theirs when the run has ended
 too: answering without a human puts no such call to a reviewer. The
 deferral's reason says so, in the texts above, and is on the record, so
 an engine started after a restart reads the same. The count is not on
-the record and starts again.
+the record and starts again. The limits of this are in [Answers without
+a human](#answers-without-a-human).
 
 A host MAY say, for a decision, that no person is there. A call that
 would be left to one is then blocked, by `policy`: `The call needs a
@@ -1257,6 +1264,16 @@ order:
 A call the reviewer leaves to the person, or that a reviewer in the run
 left to them, gets no answer and is not counted: the host is told it has none, no held call is released, and the
 host completes with a release that adds the person's answer.
+
+This has two limits, since the loop's decision has no field that says
+whose a call is to answer. That a call was left to the person is known by
+the text of its deferral's reason, so a call whose reason is lost, after
+a restart or because the host rewrote it, goes to the reviewer. And every
+other call goes to the reviewer, a person's own included: one an ask rule
+of an outranking source, a host's hook or a constraint asks about. A host
+that needs a person's ask to stay a person's uses `WithReviewer`, [a
+reviewer in the run](#a-reviewer-in-the-run), which is never asked about
+those.
 
 A reviewer's other answers become:
 

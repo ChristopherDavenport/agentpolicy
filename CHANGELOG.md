@@ -49,9 +49,8 @@ versions may break the API.
   `Engine.ResetReviews(ctx)` takes the context that names it. A host
   that sets no scope has one count, as before. In the run, the call
   whose refusal reaches the bound goes to the person, and the asks after
-  it do so unjudged, until a person (`ByHuman`) answers one or
-  `ResetReviews`; with
-  nobody there it is refused, `The reviewer denial bound was reached and
+  it do so unjudged, until a person answers one, by `ByHuman` or by
+  nobody, or `ResetReviews`; with nobody there it is refused, `The reviewer denial bound was reached and
   nobody is there to approve the call; it did not run. Do not pursue
   ...`, and the refusal ends the run. `RevokeScope` drops the scope's
   count and unused approvals.

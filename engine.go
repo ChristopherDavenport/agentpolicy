@@ -573,8 +573,8 @@ type Engine struct {
 	once    map[string][]*openresponses.FunctionCall
 	// settled is how the calls the policy deferred were settled in the
 	// run, the last [keptSettled], in settledOrder.
-	settled      map[*openresponses.FunctionCall]settled
-	settledOrder []*openresponses.FunctionCall
+	settled      map[settledKey]settled
+	settledOrder []settledKey
 	// answering is what [Engine.Answers] decided about each pending call
 	// of a run, by run and then by call, until [Engine.Resumed] reports
 	// it or [Engine.Forget] drops the run.
@@ -633,7 +633,7 @@ func Build(p Policy, matchers map[string]ToolMatcher, opts ...Option) (*Engine, 
 		withheld: make(map[grantKey][]Rule),
 		reviews:  make(map[string]*reviewLog),
 		once:     make(map[string][]*openresponses.FunctionCall),
-		settled:  make(map[*openresponses.FunctionCall]settled),
+		settled:  make(map[settledKey]settled),
 	}
 	e.reportedCond.L = &e.mu
 	for _, opt := range opts {

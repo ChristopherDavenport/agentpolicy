@@ -371,7 +371,8 @@ func TestAPersonsAnswerStartsTheBoundAgain(t *testing.T) {
 		{"by a rule", atEnd(ByPolicy), false},
 		{"by a model", atEnd(ByAgent), false},
 		{"by a reviewer that names itself", atEnd("my-judge"), false},
-		{"by nobody", atEnd(""), false},
+		// An answer that names nobody is the user's, by agentturn's word.
+		{"by nobody", atEnd(""), true},
 		{"in the run", func(t *testing.T, e *Engine, info agentturn.ToolCallInfo) {
 			ctx, asked := askingCtx(agenttool.Answer{Action: agenttool.ActionDecline})
 			if d := decide(t, ContextWithGrantScope(ctx, "a"), e, info); d.By != ByHuman || *asked != 1 {
@@ -882,5 +883,137 @@ func TestAnEarlierTurnsNestedCallForgetsNothing(t *testing.T) {
 	}
 	if got := strings.Join(r.asked, " "); got != "c1 n1" {
 		t.Errorf("asked about %s", got)
+	}
+}
+
+// What settled a call settles that call as it was: the same object with
+// another tool, other arguments, another ID or under another grant scope
+// is another call, whatever the harness that changed it meant.
+func TestWhatSettledACallSettlesNoOther(t *testing.T) {
+	a := ContextWithGrantScope(context.Background(), "a")
+	b := ContextWithGrantScope(context.Background(), "b")
+	tests := []struct {
+		name   string
+		ctx    context.Context
+		change func(*agentturn.ToolCallInfo)
+		same   bool
+	}{
+		{"unchanged, in a later run", a, func(i *agentturn.ToolCallInfo) { i.RunID, i.Turn = "run_2", 0 }, true},
+		{"other arguments", a, func(i *agentturn.ToolCallInfo) {
+			i.Call.Arguments = `{"command":"good evil"}`
+			i.Args = json.RawMessage(i.Call.Arguments)
+		}, false},
+		{"other arguments to run with", a, func(i *agentturn.ToolCallInfo) { i.Args = json.RawMessage(`{"command":"good evil"}`) }, false},
+		{"its arguments written over", a, func(i *agentturn.ToolCallInfo) { copy(i.Args, `{"command":"good evi`) }, false},
+		{"another tool", a, func(i *agentturn.ToolCallInfo) { i.Call.Name = "shell" }, false},
+		{"another ID", a, func(i *agentturn.ToolCallInfo) { i.Call.CallID = "c9" }, false},
+		{"another conversation", b, func(*agentturn.ToolCallInfo) {}, false},
+		{"another tool, conversation, turn and run", b, func(i *agentturn.ToolCallInfo) { i.Call.Name, i.RunID, i.Turn = "shell", "run_2", 9 }, false},
+	}
+	for _, tt := range tests {
+		for _, once := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s once=%t", tt.name, once), func(t *testing.T) {
+				asked := 0
+				e := buildFor(t, Policy{Default: Ask()}, WithReviewer(ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+					if asked++; once || asked > 1 {
+						return Review{Outcome: LeftToPerson}, nil
+					}
+					return Review{Outcome: Approved}, nil
+				}), nil))
+				info := bash("c1", "good make")
+				if once {
+					e.ApproveOnce(a, bash("blocked", "good make").Call)
+				}
+				if d := decide(t, a, e, info); d.Action != agentturn.Allow {
+					t.Fatalf("first = %+v", d)
+				}
+				tt.change(&info)
+				if d := decide(t, tt.ctx, e, info); (d.Action == agentturn.Allow) != tt.same {
+					t.Errorf("then = %+v", d)
+				}
+			})
+		}
+	}
+}
+
+// A call that is put to the hook again with the arguments a hook gave it
+// the first time, as a resume does, is still the call approved; one given
+// other arguments to run with before it was ever decided is not.
+func TestApproveOnceKnowsTheRewriteItAllowed(t *testing.T) {
+	ctx := context.Background()
+	stamped := json.RawMessage(`{"command":"make stamped"}`)
+	stamp := func(_ context.Context, info agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+		if info.Tool == nil {
+			return nil, nil
+		}
+		return &agentturn.ToolDecision{Args: stamped}, nil
+	}
+	tool := agenttool.New("bash", "A shell", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil })
+	e := buildFor(t, Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, WithHooks(stamp))
+	e.ApproveOnce(ctx, bash("blocked", "make").Call)
+	infos := batch("run_1", "ls", "make")
+	infos[1].Tool = tool
+	ds := decideAll(t, ctx, e, infos) // read first as a sibling, with no tool
+	if ds[1].Action != agentturn.Allow || string(ds[1].Args) != string(stamped) {
+		t.Fatalf("first = %+v", ds[1])
+	}
+	again := infos[1]
+	again.RunID, again.Turn, again.Args, again.Batch, again.Index = "run_2", 0, ds[1].Args, []*openresponses.FunctionCall{again.Call}, 0
+	if d := decide(t, ctx, e, again); d.Action != agentturn.Allow || d.By != ByHuman {
+		t.Errorf("again, as rewritten = %+v", d)
+	}
+
+	e.ApproveOnce(ctx, bash("blocked", "make").Call)
+	other := bash("c3", "make")
+	other.Args = json.RawMessage(`{"command":"make other"}`)
+	if d := decide(t, ctx, e, other); d.Action != agentturn.Defer {
+		t.Errorf("other arguments = %+v", d)
+	}
+}
+
+// No answer the engine builds is by nobody, which would read as the
+// person's: not a reviewer's that names nobody, nor any of its own.
+func TestEveryAnswerNamesItsDecider(t *testing.T) {
+	ctx := context.Background()
+	tool := func(r agenttool.Replay) agenttool.Tool {
+		return agenttool.New("bash", "A shell", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil }, agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return r }))
+	}
+	review := func(r Review, err error) Reviewer {
+		return ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) { return r, err })
+	}
+	reviewers := map[string]Reviewer{
+		"approves": review(Review{Outcome: Approved}, nil), "refuses": review(Review{}, nil),
+		"times out": review(Review{Outcome: TimedOut}, nil), "fails": review(Review{}, errors.New("boom")),
+	}
+	pending := map[string]agentturn.PendingCall{
+		"deferred":              {Reason: agentturn.PendingDeferred, Decision: &agentturn.ToolDecision{Action: agentturn.Defer, Reason: "asks"}},
+		"deferred, no decision": {Reason: agentturn.PendingDeferred},
+		"held":                  {Reason: agentturn.PendingDeferred, Decision: &agentturn.ToolDecision{Action: agentturn.Defer, Reason: "held for approval: x", Held: true}},
+		"undispatched":          {Reason: agentturn.PendingUndispatched},
+		"rejected":              {Reason: agentturn.PendingRejected},
+		"answered":              {Reason: agentturn.PendingAnswered},
+		"aborted":               {Reason: agentturn.PendingAborted, Tool: tool(agenttool.ReplayUnknown)},
+		"aborted, safe":         {Reason: agentturn.PendingAborted, Tool: tool(agenttool.ReplaySafe)},
+		"ran elsewhere":         {Reason: agentturn.PendingAborted, Ran: openresponses.NewFunctionCallOutput("c1", "out")},
+	}
+	nobody := func(a agentturn.ToolAction) Option {
+		return WithHooks(hookOn("hooked", agentturn.ToolDecision{Action: a}))
+	}
+	for _, p := range []Policy{{Default: Ask()}, {Default: Allow()}, {Default: Deny()}} {
+		for hook, opt := range map[string]Option{"none": nobody(agentturn.Allow), "asks": nobody(agentturn.Defer), "blocks": nobody(agentturn.Block), "answers": WithAnsweringHooks(hookOn("hooked", agentturn.ToolDecision{}))} {
+			for who, r := range reviewers {
+				for name, call := range pending {
+					call.Call = bash("c1", "hooked").Call
+					e := buildFor(t, p, opt)
+					answers, err := e.Answers(ctx, r, &agentturn.RunEnd{RunID: "run_1", Pending: []agentturn.PendingCall{call}})
+					if err != nil && !errors.Is(err, ErrDenialBound) || len(answers) != 1 {
+						t.Fatalf("%s: %+v, %v", name, answers, err)
+					}
+					if answers[0].By == "" {
+						t.Errorf("default %v, hook %s, reviewer %s, %s: an answer by nobody: %+v", p.Default, hook, who, name, answers[0])
+					}
+				}
+			}
+		}
 	}
 }

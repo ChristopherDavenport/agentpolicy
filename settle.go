@@ -39,6 +39,8 @@ import (
 // [Engine.Answers] does not put it to a reviewer.
 //
 // The [DenialBound] is counted for each conversation, its grant scope.
+// It is read before r is asked, so two agents that share a scope and are
+// reviewed at the same time can pass it by one.
 // The call whose refusal reaches it goes to the person instead of being
 // blocked, and every ask after it goes to them without r being asked,
 // each with [Verdict.AtBound] set, until a person's answer or
@@ -109,10 +111,21 @@ func (e *Engine) approvedAt(scope string, call *openresponses.FunctionCall) int 
 // oldest dropped first.
 const keptSettled = 1024
 
+// settledKey is the call a settling is of: the object the loop holds, so
+// two calls that look alike, as a provider that numbers its calls the
+// same every turn makes them, are not one, and what it said and the grant
+// scope it was decided under, so an object a harness changes or uses
+// again is not the call it was.
+type settledKey struct {
+	call                          *openresponses.FunctionCall
+	scope, id, name, parent, args string
+}
+
 // settled is what became of a call the policy deferred: allowed or
 // blocked, or still deferred with why the reviewer did not settle it.
-// once is a person's approval of the call itself; anything else is about
-// args, the arguments it was judged with.
+// args is the engine's copy of the arguments it was settled with. once is
+// a person's approval of the call as the model made it, which holds for
+// those too, a hook's rewrite of them.
 type settled struct {
 	once      bool
 	args      json.RawMessage
@@ -134,18 +147,30 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 	if v.Action != agentturn.Defer || info.Call == nil {
 		return true
 	}
+	conv, c := GrantScopeFromContext(ctx), info.Call
+	key := settledKey{call: c, scope: conv, id: c.CallID, name: c.Name, parent: info.Parent, args: c.Arguments}
+	given := info.Args
 	if out.Args != nil {
 		info.Args = out.Args
 	}
-	conv, c := GrantScopeFromContext(ctx), info.Call
+	// Whether the call is to run with what the model gave it, hooks aside:
+	// what a person approved.
+	asMade := len(given) == 0 || sameArgs(given, callArgs(c))
 
 	e.mu.Lock()
-	s, known := e.settled[c]
-	known = known && (s.once || open && sameArgs(s.args, info.Args))
-	if i := e.approvedAt(conv, c); !known && i >= 0 {
+	s, known := e.settled[key]
+	if s.once {
+		known = asMade || sameArgs(s.args, given)
+	} else {
+		known = known && open && sameArgs(s.args, info.Args)
+	}
+	if i := e.approvedAt(conv, c); !known && asMade && i >= 0 {
 		s, known = settled{once: true, action: agentturn.Allow, reason: approvedOnceReason + ", for call " + e.once[conv][i].CallID, by: ByHuman}, true
 		e.once[conv] = slices.Delete(e.once[conv], i, i+1)
-		e.keepSettled(c, s)
+	}
+	if known && s.once {
+		s.args = slices.Clone(info.Args)
+		e.keepSettled(key, s)
 	}
 	atBound := e.reviews[conv] != nil && e.reviews[conv].reached(e.bound)
 	e.mu.Unlock()
@@ -158,7 +183,7 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 			return false
 		}
 		e.mu.Lock()
-		e.keepSettled(c, s)
+		e.keepSettled(key, s)
 		e.mu.Unlock()
 	}
 	v.JudgedBy, v.AtBound = s.judgedBy, s.atBound
@@ -174,15 +199,13 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 	return true
 }
 
-// keepSettled keeps how a call was settled, by the call itself: the loop
-// hands the hook the one it holds, in its batch and again on resume, and
-// two calls that look alike, as a provider that numbers its calls the
-// same every turn makes them, are not one. The caller holds e.mu.
-func (e *Engine) keepSettled(c *openresponses.FunctionCall, s settled) {
-	if _, ok := e.settled[c]; !ok {
-		e.settledOrder = append(e.settledOrder, c)
+// keepSettled keeps how a call was settled, for when it is read again:
+// in its batch, and on resume. The caller holds e.mu.
+func (e *Engine) keepSettled(k settledKey, s settled) {
+	if _, ok := e.settled[k]; !ok {
+		e.settledOrder = append(e.settledOrder, k)
 	}
-	e.settled[c] = s
+	e.settled[k] = s
 	if len(e.settledOrder) > keptSettled {
 		delete(e.settled, e.settledOrder[0])
 		e.settledOrder = e.settledOrder[1:]
@@ -193,7 +216,7 @@ func (e *Engine) keepSettled(c *openresponses.FunctionCall, s settled) {
 // is at its bound, and counts its answer. It reports false when ctx
 // ended first.
 func (e *Engine) reviewInRun(ctx context.Context, conv string, info agentturn.ToolCallInfo, v Verdict, atBound bool) (settled, bool) {
-	s := settled{args: info.Args, action: agentturn.Defer, by: ByPolicy, reason: boundReachedReason, atBound: atBound}
+	s := settled{args: slices.Clone(info.Args), action: agentturn.Defer, by: ByPolicy, reason: boundReachedReason, atBound: atBound}
 	if !atBound {
 		rev, err := reviewSafely(ctx, e.reviewer, info, v)
 		if ctx.Err() != nil {
