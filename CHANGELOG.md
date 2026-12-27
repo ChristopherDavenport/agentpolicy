@@ -33,6 +33,16 @@ versions may break the API.
   `ErrUnanswered`. It does the same, without asking, for a call a
   `WithReviewer` reviewer left to the person, for any cause, after a
   restart too.
+- Changed, breaking: `Engine.Answers` no longer asks its reviewer about a
+  person's own ask, one of an ask rule ranked above 0, a `WithHooks` hook
+  or a constraint, nor about a cut-off call whose hook failed. Released
+  versions put every waiting call to it. Such a call now gets no answer
+  and `Answers` returns the others with `ErrUnanswered`; the front asks the
+  person and calls `Release`. For a call the engine no longer keeps, after
+  a restart or `Forget`, it decides the call again and asks the reviewer
+  only when the policy's own ask comes out, for the recorded reason and
+  arguments. A call with no `PendingCall.Decision`, or with no tool on the
+  pending call and none named by `WithTools`, is the person's.
 - Added: `Review.JudgedBy` and `Verdict.JudgedBy`, recorded as
   `judged_by`, where the host says the judgement can be read; and
   `Verdict.AtBound`, recorded as `at_bound`, on a call the denial bound

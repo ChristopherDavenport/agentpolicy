@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/ChristopherDavenport/agentturn"
 	"github.com/ChristopherDavenport/openresponses"
@@ -36,7 +35,7 @@ import (
 // not see, are judged anew. [Engine.Would] never asks.
 //
 // What r leaves to the person stays theirs when the run ends waiting:
-// [Engine.Answers] does not put it to a reviewer.
+// [Engine.Answers] does not put it to a reviewer, after a restart either.
 //
 // The [DenialBound] is counted for each conversation, its grant scope.
 // It is read before r is asked, so two agents that share a scope and are
@@ -141,9 +140,10 @@ type settled struct {
 // settle settles a call the policy defers without a person being asked:
 // by an approval for one use, or, when the ask is the policy's own to
 // answer (open), by the [WithReviewer] reviewer. v and out are the
-// call's verdict and decision, updated. It reports false when ctx ended
+// call's verdict and decision, updated; open is cleared for a call the
+// reviewer left to the person. It reports false when ctx ended
 // before the reviewer answered, which says nothing about the call.
-func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Verdict, out *agentturn.ToolDecision, open bool) bool {
+func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Verdict, out *agentturn.ToolDecision, open *bool) bool {
 	if v.Action != agentturn.Defer || info.Call == nil {
 		return true
 	}
@@ -162,7 +162,7 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 	if s.once {
 		known = asMade || sameArgs(s.args, given)
 	} else {
-		known = known && open && sameArgs(s.args, info.Args)
+		known = known && *open && sameArgs(s.args, info.Args)
 	}
 	if i := e.approvedAt(conv, c); !known && asMade && i >= 0 {
 		s, known = settled{once: true, action: agentturn.Allow, reason: approvedOnceReason + ", for call " + e.once[conv][i].CallID, by: ByHuman}, true
@@ -176,7 +176,7 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 	e.mu.Unlock()
 
 	if !known {
-		if !open || e.reviewer == nil {
+		if !*open || e.reviewer == nil {
 			return true
 		}
 		if s, known = e.reviewInRun(ctx, conv, info, *v, atBound); !known {
@@ -189,6 +189,7 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 	v.JudgedBy, v.AtBound = s.judgedBy, s.atBound
 	if s.action == agentturn.Defer {
 		addReason(v, s.reason)
+		*open = false
 		return true
 	}
 	v.Action, v.Rule, v.Reason, v.By = s.action, nil, s.reason, s.by
@@ -268,15 +269,6 @@ func reviewSafely(ctx context.Context, r Reviewer, info agentturn.ToolCallInfo, 
 		}
 	}()
 	return r.Review(ctx, info, v)
-}
-
-// leftInRun reports whether a deferral's reason says the reviewer in the
-// run left the call to the person. The reason is what the record keeps
-// of it, so it is read the same after a restart.
-func leftInRun(reason string) bool {
-	return slices.ContainsFunc([]string{leftReason, timedOutReason, failedReason, otherArgsReason, boundReachedReason}, func(why string) bool {
-		return strings.Contains(reason, why)
-	})
 }
 
 // count counts one review in a conversation's log and reports whether

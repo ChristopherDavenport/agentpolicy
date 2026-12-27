@@ -748,11 +748,9 @@ reviewer is asked, so two agents that share a scope and are reviewed at
 the same time MAY pass it by one.
 
 What the reviewer left to the person is theirs when the run has ended
-too: answering without a human puts no such call to a reviewer. The
-deferral's reason says so, in the texts above, and is on the record, so
-an engine started after a restart reads the same. The count is not on
-the record and starts again. The limits of this are in [Answers without
-a human](#answers-without-a-human).
+too: answering without a human puts no such call to a reviewer, after a
+restart either, as [Answers without a human](#answers-without-a-human)
+says. The count is not on the record and starts again.
 
 A host MAY say, for a decision, that no person is there. A call that
 would be left to one is then blocked, by `policy`: `The call needs a
@@ -1248,32 +1246,36 @@ order:
   runs again only with the arguments of the dispatch it repeats.
   Otherwise: allowed, it is approved and runs
   again, with the verdict `run again: replay X; ` and the policy's
-  reason; asked, it goes to the reviewer with that verdict and the
-  arguments it is about; denied, it
+  reason; asked by the policy itself, it goes to the reviewer with that
+  verdict and the arguments it is about, and asked by another, it is left
+  to the person; denied, it
   is refused with `The call was cut off before it finished and may
   have run; it was not run again.`, a space, and the refusal text
   below with the policy's reason and `W` as `policy`, the verdict's
   reason being the policy's own. A hook that fails reads as asking:
   the verdict defers, with no rule and the reason `N hook failed: E`,
-  and goes to the reviewer. Otherwise it is refused
+  and the call is left to the person. Otherwise it is refused
   with `The call was cut off before it finished and may have run; it
   was not run again.` and the verdict `not reviewed: ` and the pending
   reason. A call already answered is refused the same way.
+- A call [a reviewer in the run](#a-reviewer-in-the-run) would not be
+  asked about, or left to the person, MUST NOT go to the reviewer. It is
+  left to the person.
 - Every other call goes to the reviewer.
 
-A call the reviewer leaves to the person, or that a reviewer in the run
-left to them, gets no answer and is not counted: the host is told it has none, no held call is released, and the
-host completes with a release that adds the person's answer.
+A call left to the person, by one of these or by the reviewer, gets no
+answer and is not counted: the host is told it has none, no held call is
+released, and the host completes with a release that adds the person's
+answer.
 
-This has two limits, since the loop's decision has no field that says
-whose a call is to answer. That a call was left to the person is known by
-the text of its deferral's reason, so a call whose reason is lost, after
-a restart or because the host rewrote it, goes to the reviewer. And every
-other call goes to the reviewer, a person's own included: one an ask rule
-of an outranking source, a host's hook or a constraint asks about. A host
-that needs a person's ask to stay a person's uses `WithReviewer`, [a
-reviewer in the run](#a-reviewer-in-the-run), which is never asked about
-those.
+Whose a call is to answer is not on the record. An engine that no longer
+keeps a deferred call decides it again, on the arguments the model gave,
+under the rules, the hooks and the grant scope of the moment. It goes to
+the reviewer when that is the policy's own ask, with the reason the
+recorded decision has and the arguments it gave, and is left to the person
+otherwise: when it is decided in another way or another's words, a
+reviewer's in the run included, and when its decision or its tool is not
+known.
 
 A reviewer's other answers become:
 
@@ -1780,6 +1782,11 @@ listed in the changelog as one.
   run that had ended, where a refusal could not go back to an agent
   still at work, and a reviewer had no way to say a call was not its to
   settle.
+- A reviewer MUST NOT be asked, at the run's end either, about a call that
+  is the person's to answer: one an outranking source's ask rule, a hook
+  or a constraint asks about, or one of which that is not known ([Answers
+  without a human](#answers-without-a-human)). Draft 0.5 gave it every
+  call that waited. This is a breaking change.
 - A person MAY approve one exact call for one use ([Approving one
   call](#approving-one-call)).
 - The denial bound is counted for each conversation. Draft 0.5 counted

@@ -438,9 +438,9 @@ for end.Reason == agentturn.ReasonInputRequired {
 }
 ```
 
-`Answers` gives the reviewer each call the policy asked about as the
+`Answers` gives the reviewer each call the policy itself asked about as the
 hook saw it, with the verdict that deferred it, and returns one answer
-per pending call. An approval runs the call inside the loop, with the
+per pending call. The person's own asks are kept from this reviewer too. An approval runs the call inside the loop, with the
 reviewer's `Note` after the result when it gives one; the calls held
 behind it are released with it. A refusal, a timeout and a failed
 review each answer with a refusal the model reads, so nothing runs
@@ -452,7 +452,7 @@ When its tool says a second run is safe, `agenttool.ReplaySafe`, or
 safe under its first run's key, `ReplayKeyed`, and the loop carries
 that key, it is decided under the policy first, since a call a seeded
 transcript left may have been waiting on the user: it runs again when
-the policy allows it, goes to the reviewer when the policy asks, and is
+the policy allows it, goes to the reviewer when the policy itself asks, and is
 refused when the policy denies it. When the reviewer does not approve
 such a call, the model reads that it was cut off and may have run; an
 approval with other arguments than the call would run with is refused
@@ -472,10 +472,14 @@ call held after its dispatch is reviewed when it may run again and
 refused when it may not. After three consecutive refusals, or ten within the
 last fifty reviews, the refusals are built with `agentturn.Refuse`, so
 resuming with them appends the outputs and ends the run without a
-model call, and `ErrDenialBound` tells the front why. A call the
-reviewer leaves to a person, `LeftToPerson`, is returned as
-`ErrUnanswered`; the front adds the person's answer to the others and
-calls `Release`.
+model call, and `ErrDenialBound` tells the front why. A call that is the
+person's, by their own ask or because a reviewer left it to them,
+`LeftToPerson`, is returned as `ErrUnanswered`; the front adds the
+person's answer to the others and calls `Release`. An answer the front
+builds that is not the person's says so with `WithBy`, since one by nobody
+is read as theirs. After a restart the engine decides a waiting call again
+to tell whose it is, for which it needs the call's tool, `WithTools`, and
+its decision; one it cannot tell is the person's.
 
 ## Guards
 

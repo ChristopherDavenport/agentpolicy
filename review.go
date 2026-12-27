@@ -83,7 +83,8 @@ type Review struct {
 
 // Reviewer answers a deferred call without a human: Codex's
 // auto-review, a rule of the product's, a front that asks a person, or
-// a test double. It receives the call as the hook saw it and the
+// a test double. It is asked about the policy's own asks, never about one
+// that is the person's own. It receives the call as the hook saw it and the
 // verdict that deferred it, and says who answered through Review.By. A
 // model-backed one lives in the classify package; the engine never
 // calls a model itself. One reviewer serves both ways to use it:
@@ -224,10 +225,13 @@ func cleanReason(reason string) string {
 // session's decision entry says who answered, and why, without the
 // verdict beside it.
 //
-// The reviewer sees each deferred call as the hook saw it, with the
-// verdict that deferred it, for the calls the engine asked about in
-// that run; a call of a run it has forgotten is reviewed with the call
-// alone and a verdict whose Action is Defer and whose Reason is empty.
+// The reviewer is asked about the policy's own asks alone, as a
+// [WithReviewer] reviewer is: a call an ask rule of a source ranked above
+// 0, a [WithHooks] hook or a constraint asks about is the person's, r
+// itself being one that asks a person included. It sees each call as the
+// hook saw it, with the verdict that deferred it; one the engine no longer
+// keeps, after a restart say, with the reason and subject its decision
+// carries.
 // A call the engine held for an ask is not reviewed: the policy
 // allowed it, and [Engine.Release] answers it from the asked calls'
 // answers. A call an abort cut off or one found unanswered in a seeded
@@ -239,8 +243,8 @@ func cleanReason(reason string) string {
 // decided under the policy of the moment, as [Engine.Decide] decides
 // it with its tool's confinement and the [WithHooks] fold but no hold:
 // allowed, it is approved and runs again, with that key and any
-// arguments a hook rewrote; asked about, it goes to the reviewer with
-// that verdict, and counts toward the bound as any review does; and
+// arguments a hook rewrote; asked about by the policy, it goes to the
+// reviewer with that verdict, and counts toward the bound as any review does; and
 // denied, it is refused with text that says it may have run and names
 // the rule. A call a seeded transcript left may never have been
 // decided, since it may have been waiting on the user when the product
@@ -293,22 +297,20 @@ func cleanReason(reason string) string {
 // under the grant scope the run's calls were decided under, or ctx's
 // when the engine no longer keeps the run.
 //
-// A call the reviewer leaves to the person ([LeftToPerson]) gets no
-// answer, nor is one put to it that a [WithReviewer] reviewer left to them
-// in the run, for whatever cause, the bound included, which the
-// deferral's reason says, after a restart too. Then no held call is
+// A call that is the person's gets no answer: their own ask, one r leaves
+// to them ([LeftToPerson]) and one a [WithReviewer] reviewer left to them in
+// the run, for whatever cause, the bound included. Then no held call is
 // released either: the answers so far are returned with [ErrUnanswered],
 // naming the call, and the front asks the person and passes theirs with
 // these to [Engine.Release].
 //
-// Two limits: agentturn's decision has no field that says whose a call is
-// to answer. What a reviewer left to the person is known by the text of
-// the deferral's reason, so when the engine no longer keeps the call and
-// the record or the host lost that text, the call is reviewed. And r is
-// asked about every other call that waits, a person's own included: one
-// an ask rule of a source ranked above 0, a [WithHooks] hook or a
-// constraint asks about. A host that needs a person's ask to stay a
-// person's uses [WithReviewer], which is never asked about those.
+// Whose a call is, the engine keeps with it. For one it no longer keeps it
+// decides the call again, hooks and all, under the rules and the grant
+// scope of the moment: when the policy's own ask comes out, for the reason
+// the call's decision gives and with the arguments it gave, r is asked.
+// Anything else is the person's, since it is not known who asked: a call
+// with no decision, one with no tool when [WithTools] names none, and one
+// the rules now decide otherwise.
 //
 // Answers completes with [Engine.Release], so a pending call it could
 // not answer is [ErrUnanswered], returned with the answers and joined
@@ -379,6 +381,7 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 			info agentturn.ToolCallInfo
 			v    Verdict
 			args json.RawMessage
+			open bool
 		)
 		cut := e.unreviewed(ctx, p)
 		if cut {
@@ -388,18 +391,19 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 				e.keepAnswer(end.RunID, answeredCall{answer: ans, verdict: cv, gen: gen})
 				continue
 			}
-			info, v, args = ask.info, cv, ask.args
+			info, v, args, open = ask.info, cv, ask.args, ask.open
 		} else {
-			info, v, args = e.recall(end.RunID, p)
-			if v.Held {
+			d, known := e.recall(end.RunID, p)
+			if d.verdict.Held {
 				continue
 			}
-			if leftInRun(v.Reason) {
-				left = append(left, call.CallID+" ("+call.Name+")")
-				continue
-			}
+			info, v, args = d.info, d.verdict, d.args
+			open = d.open || !known && e.openAgain(ctx, end.RunID, p)
 		}
-		rev, err := r.Review(ctx, info, v)
+		rev, err := Review{Outcome: LeftToPerson}, error(nil)
+		if open {
+			rev, err = r.Review(ctx, info, v)
+		}
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
 		}
@@ -515,8 +519,9 @@ func (e *Engine) ranElsewhere(runID string, p agentturn.PendingCall) (agentturn.
 // a seeded transcript left may never have been decided at all: it runs
 // again when the policy allows it, is refused as one that may have run
 // when the policy denies it, and when the policy asks it is returned
-// as a review, for the reviewer to answer with the verdict. A hook
-// that fails reads as asking. Each answer carries the verdict's reason,
+// as a review, for the reviewer to answer with the verdict, or the person
+// when the ask is not the policy's own. A hook that fails reads as asking,
+// and as the person's to answer. Each answer carries the verdict's reason,
 // which the session recorder writes on its decision. A call a person
 // was being asked under when the run was cut,
 // agentturn.PendingCall.Question, says so after its reason, as
@@ -580,7 +585,7 @@ func (e *Engine) cutOffCall(ctx context.Context, runID string, p agentturn.Pendi
 			// have rewritten, as Resume runs an approval with them.
 			args := pendingArgs(p)
 			info := agentturn.ToolCallInfo{RunID: runID, Call: call, Tool: tool, Args: args, Index: -1}
-			out, err := e.judge(ctx, e.active(ctx), info, &v)
+			out, _, open, err := e.evaluate(ctx, e.active(ctx), info, &v)
 			if err != nil {
 				v.Action, v.Rule, v.Subject, v.By = agentturn.Defer, nil, "", ByPolicy
 				v.Reason = call.Name + " hook failed: " + err.Error()
@@ -607,7 +612,7 @@ func (e *Engine) cutOffCall(ctx context.Context, runID string, p agentturn.Pendi
 				info.Args = out.Args
 			}
 			if v.Action == agentturn.Defer {
-				return agentturn.Answer{}, v, &review{info: info, args: out.Args}
+				return agentturn.Answer{}, v, &review{info: info, args: out.Args, open: open}
 			}
 			v.Reason = "run again: replay " + r.String() + "; " + v.Reason
 			ans := agentturn.Approve(call.CallID)
@@ -624,10 +629,12 @@ func (e *Engine) cutOffCall(ctx context.Context, runID string, p agentturn.Pendi
 // review is a cut-off call the policy asks about, for the reviewer:
 // the call as the policy decided it, and the arguments a hook
 // rewrote, which an approval runs with unless the reviewer gives
-// others.
+// others. open is whether the ask is the policy's own, a reviewer's to
+// answer; a hook that failed might have asked, so its call is not.
 type review struct {
 	info agentturn.ToolCallInfo
 	args json.RawMessage
+	open bool
 }
 
 // rewriteRefused refuses a reviewer's approval of a call that may have
@@ -716,19 +723,18 @@ func decodeNumbers(raw json.RawMessage) (any, error) {
 }
 
 // recall returns what the engine remembers of a deferred call of the
-// run, or the call alone, and the arguments a hook rewrote it to, nil
-// when none did. A call the engine does not remember, one deferred
-// before a restart, carries the loop's own record of a rewrite on
+// run, or else what the pending call says of it, reporting false. A call
+// the engine does not remember, one deferred before a restart, carries the loop's own record of a rewrite on
 // PendingCall.Args, and its verdict is the one its decision carries,
 // PendingCall.Decision, which agentturn/session reads back from the
 // record: the rule's reason, the subject, and whether the call was
 // only held beside an asked one.
-func (e *Engine) recall(runID string, p agentturn.PendingCall) (agentturn.ToolCallInfo, Verdict, json.RawMessage) {
+func (e *Engine) recall(runID string, p agentturn.PendingCall) (deferredCall, bool) {
 	call := p.Call
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if d, ok := e.deferred[runID][call.CallID]; ok {
-		return d.info, d.verdict, d.args
+		return d, true
 	}
 	args := callArgs(call)
 	if p.Args != nil {
@@ -741,7 +747,30 @@ func (e *Engine) recall(runID string, p agentturn.PendingCall) (agentturn.ToolCa
 			v.By = d.By
 		}
 	}
-	return agentturn.ToolCallInfo{RunID: runID, Call: call, Args: args}, v, p.Args
+	return deferredCall{info: agentturn.ToolCallInfo{RunID: runID, Call: call, Args: args}, verdict: v, args: p.Args}, false
+}
+
+// openAgain reports whether a deferred call the engine no longer keeps is
+// a reviewer's to answer: the policy and the hooks of the moment, given the
+// call as the model made it, ask as the decision that deferred it did, in
+// the same words about the same arguments, and the ask is the policy's own.
+// Whatever cannot be told is the person's: a call with no tool, which the
+// hooks and a claim may read, or with no decision to compare.
+func (e *Engine) openAgain(ctx context.Context, runID string, p agentturn.PendingCall) bool {
+	tool := p.Tool
+	if tool == nil {
+		tool = e.sibling(ctx, p.Call.Name)
+	}
+	if tool == nil || p.Decision == nil {
+		return false
+	}
+	var v Verdict
+	info := agentturn.ToolCallInfo{RunID: runID, Call: p.Call, Tool: tool, Args: callArgs(p.Call), Index: -1}
+	out, _, open, err := e.evaluate(ctx, e.active(ctx), info, &v)
+	if out.Args != nil {
+		info.Args = out.Args
+	}
+	return err == nil && open && v.Reason == p.Decision.Reason && sameArgs(info.Args, pendingArgs(p))
 }
 
 // answer turns one review into the answer the loop takes and the

@@ -623,7 +623,7 @@ func pendingOf(runID string, infos []agentturn.ToolCallInfo, ds []*agentturn.Too
 	end := &agentturn.RunEnd{RunID: runID, Reason: agentturn.ReasonInputRequired}
 	for i, d := range ds {
 		if d.Action == agentturn.Defer {
-			end.Pending = append(end.Pending, agentturn.PendingCall{Call: infos[i].Call, Reason: agentturn.PendingDeferred, Args: d.Args, Decision: d})
+			end.Pending = append(end.Pending, agentturn.PendingCall{Call: infos[i].Call, Reason: agentturn.PendingDeferred, Tool: byDefault(infos[i].Call).Tool, Args: d.Args, Decision: d})
 		}
 	}
 	return end
@@ -672,6 +672,131 @@ func TestAnswersKeepsBackWhatTheRunLeftToThePerson(t *testing.T) {
 				answers, err := e.Answers(ctx, yes(&asked), end)
 				if errors.Is(err, ErrUnanswered) != tt.persons || (asked == 0) != tt.persons || (len(answers) == 0) != tt.persons {
 					t.Errorf("answers = %+v, %v; asked %d", answers, err, asked)
+				}
+			})
+		}
+	}
+}
+
+// Answers asks no reviewer about a person's own ask, as Decide does not:
+// for a call the engine keeps, one read first beside another of its batch,
+// one it lost to a restart and one that was cut off and may run again.
+func TestAnswersLeavesThePersonsOwnAsks(t *testing.T) {
+	ctx := context.Background()
+	person := rules(t, "bash(push:*)")
+	person[0].Source = Source{Name: "user", Rank: 1}
+	shell := agenttool.New("bash", "A shell", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil },
+		agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return agenttool.ReplaySafe }))
+	lookup := WithTools(func(string) (agenttool.Tool, bool) { return shell, true })
+	silent := func(_ context.Context, info agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+		if info.Tool == nil || !strings.Contains(string(info.Args), "push") {
+			return nil, nil
+		}
+		return &agentturn.ToolDecision{Action: agentturn.Defer}, nil
+	}
+	tainted := func(_ context.Context, info agentturn.ToolCallInfo) ([]Subject, error) {
+		if !strings.Contains(string(info.Args), "push") {
+			return nil, nil
+		}
+		return []Subject{{Tool: "tainted"}}, nil
+	}
+	allow := rules(t, "bash(ls:*)")
+	tests := []struct {
+		name     string
+		policy   Policy
+		opts     []Option
+		reviewed bool
+	}{
+		{"the policy's own", Policy{Allow: allow, Ask: rules(t, "bash(push:*)"), Default: Allow()}, nil, true},
+		{"the default", Policy{Allow: allow, Default: Ask()}, nil, true},
+		{"an ask rule ranked above 0", Policy{Allow: allow, Ask: person, Default: Ask()}, nil, false},
+		{"one that is not the first to ask", Policy{Allow: allow, Ask: append(rules(t, "bash(push:*)"), person...), Default: Ask()}, nil, false},
+		{"a hook", Policy{Allow: allow, Default: Allow()}, []Option{WithHooks(hookOn("push", agentturn.ToolDecision{Action: agentturn.Defer, Reason: "asks"}))}, false},
+		{"a hook beside the policy that says nothing", Policy{Allow: allow, Default: Ask()}, []Option{WithHooks(silent)}, false},
+		{"a constraint", Policy{Allow: allow, Ask: rules(t, "tainted"), Default: Allow()}, []Option{WithConstraints(tainted)}, false},
+		{"a constraint behind the default", Policy{Allow: allow, Ask: rules(t, "tainted"), Default: Ask()}, []Option{WithConstraints(tainted)}, false},
+	}
+	for _, tt := range tests {
+		for _, how := range []string{"kept", "read as a sibling", "restart", "cut off"} {
+			t.Run(tt.name+", "+how, func(t *testing.T) {
+				asked := 0
+				r := ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+					asked++
+					return Review{Outcome: Approved}, nil
+				})
+				opts := append([]Option{lookup}, tt.opts...)
+				e := buildFor(t, tt.policy, opts...)
+				infos := batch("run_1", "push origin")
+				if how == "read as a sibling" {
+					infos = batch("run_1", "ls", "push origin")
+				}
+				for i := range infos {
+					infos[i].Tool = shell
+				}
+				end := pendingOf("run_1", infos, decideAll(t, ctx, e, infos))
+				if len(end.Pending) != len(infos) {
+					t.Fatalf("pending = %+v", end.Pending)
+				}
+				switch how {
+				case "restart":
+					e = buildFor(t, tt.policy, opts...)
+				case "cut off":
+					e = buildFor(t, tt.policy, opts...)
+					end.Pending = []agentturn.PendingCall{{Call: infos[0].Call, Reason: agentturn.PendingAborted, Tool: shell}}
+				}
+				for range 2 {
+					answers, err := e.Answers(ctx, r, end)
+					if tt.reviewed && (err != nil || len(answers) != len(infos) || asked != 1) || !tt.reviewed && (!errors.Is(err, ErrUnanswered) || len(answers) != 0 || asked != 0) {
+						t.Errorf("answers = %+v, %v; asked %d", answers, err, asked)
+					}
+				}
+			})
+		}
+	}
+
+	// After a restart the ask must be the one the decision made, or it is
+	// not known whose it was.
+	infos := batch("run_1", "push origin")
+	recorded := pendingOf("run_1", infos, decideAll(t, ctx, buildFor(t, Policy{Default: Ask()}), infos)).Pending[0]
+	unknown := map[string]struct {
+		change func(*agentturn.PendingCall)
+		policy Policy
+		opt    Option
+	}{
+		"no tool":               {func(p *agentturn.PendingCall) { p.Tool = nil }, Policy{Default: Ask()}, nil},
+		"no decision":           {func(p *agentturn.PendingCall) { p.Decision = nil }, Policy{Default: Ask()}, nil},
+		"another rule asks now": {nil, Policy{Ask: rules(t, "bash(push:*)"), Default: Ask()}, nil},
+		"allowed now":           {nil, Policy{Default: Allow()}, nil},
+		"denied now":            {nil, Policy{Default: Deny()}, nil},
+		"rewritten now":         {nil, Policy{Default: Ask()}, WithHooks(hookOn("push", agentturn.ToolDecision{Args: json.RawMessage(`{"command":"push fork"}`)}))},
+		"a hook fails": {nil, Policy{Default: Ask()}, WithHooks(func(context.Context, agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+			return nil, errors.New("boom")
+		})},
+	}
+	for name, tt := range unknown {
+		for _, reason := range []agentturn.PendingReason{agentturn.PendingDeferred, agentturn.PendingAborted} {
+			if reason == agentturn.PendingAborted && name != "a hook fails" {
+				continue
+			}
+			t.Run(name+", "+string(reason), func(t *testing.T) {
+				var opts []Option
+				if tt.opt != nil {
+					opts = append(opts, tt.opt)
+				}
+				p := recorded
+				p.Reason = reason
+				if reason == agentturn.PendingAborted {
+					p.Tool, p.Decision = shell, nil
+				}
+				if tt.change != nil {
+					tt.change(&p)
+				}
+				answers, err := buildFor(t, tt.policy, opts...).Answers(ctx, ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+					t.Error("the reviewer was asked")
+					return Review{}, nil
+				}), &agentturn.RunEnd{RunID: "run_1", Pending: []agentturn.PendingCall{p}})
+				if !errors.Is(err, ErrUnanswered) || len(answers) != 0 {
+					t.Errorf("answers = %+v, %v", answers, err)
 				}
 			})
 		}
@@ -986,7 +1111,7 @@ func TestEveryAnswerNamesItsDecider(t *testing.T) {
 		"times out": review(Review{Outcome: TimedOut}, nil), "fails": review(Review{}, errors.New("boom")),
 	}
 	pending := map[string]agentturn.PendingCall{
-		"deferred":              {Reason: agentturn.PendingDeferred, Decision: &agentturn.ToolDecision{Action: agentturn.Defer, Reason: "asks"}},
+		"deferred":              byDefault(bash("c1", "hooked").Call),
 		"deferred, no decision": {Reason: agentturn.PendingDeferred},
 		"held":                  {Reason: agentturn.PendingDeferred, Decision: &agentturn.ToolDecision{Action: agentturn.Defer, Reason: "held for approval: x", Held: true}},
 		"undispatched":          {Reason: agentturn.PendingUndispatched},
@@ -1006,6 +1131,9 @@ func TestEveryAnswerNamesItsDecider(t *testing.T) {
 					call.Call = bash("c1", "hooked").Call
 					e := buildFor(t, p, opt)
 					answers, err := e.Answers(ctx, r, &agentturn.RunEnd{RunID: "run_1", Pending: []agentturn.PendingCall{call}})
+					if errors.Is(err, ErrUnanswered) && len(answers) == 0 {
+						continue // the person's
+					}
 					if err != nil && !errors.Is(err, ErrDenialBound) || len(answers) != 1 {
 						t.Fatalf("%s: %+v, %v", name, answers, err)
 					}

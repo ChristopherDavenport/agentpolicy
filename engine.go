@@ -291,9 +291,9 @@ func WithConfinement(fn func(ctx context.Context, tool agenttool.Tool, args json
 // The lookup must resolve a name to the tool the loop runs for it; a
 // sibling read as confined through a tool the loop does not run is
 // read as not asking until its own call is decided. [Engine.Answers]
-// reads it too, for the tool of a cut-off call found in a seeded
-// transcript, which the loop does not name, to ask whether the call
-// may run again.
+// reads it too, for the tool of a call found in a seeded transcript,
+// which the loop does not name: to ask whether a cut-off call may run
+// again, and to tell whose to answer a deferred one is.
 //
 // The lookup is given the tool's name alone, so one engine shared by
 // runs whose tool lists differ reads one list for all of them;
@@ -311,7 +311,7 @@ func WithTools(lookup func(name string) (agenttool.Tool, bool)) Option {
 // WithToolsFor is [WithTools] with the context of the decision, so a
 // lookup answers for the run whose batch is decided: the context is
 // the hook's for a sibling, which carries the run's ID
-// (agentturn.RunIDFromContext), and [Engine.Answers]' for a cut-off
+// (agentturn.RunIDFromContext), and [Engine.Answers]' for a pending
 // call, carrying the ended run's ID when the caller's context carries
 // none. An engine shared by concurrent runs whose tool lists differ
 // answers per run through it; a lookup that ignores the context is
@@ -594,6 +594,9 @@ type deferredCall struct {
 	// released.
 	allowed string
 	args    json.RawMessage
+	// open is whether a reviewer may still answer the call: it waits on the
+	// policy's own ask, which no reviewer left to the person.
+	open bool
 	// scope is the grant scope the call was decided under, and at when it
 	// was remembered, by the engine's stamp.
 	scope string
@@ -1034,21 +1037,18 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 	// A reading that failed, kept or made now, is a block nobody is asked
 	// about; one made now under a done context says nothing about the
 	// call (unread) and is not kept.
-	out, failed, unread := agentturn.ToolDecision{}, false, false
+	out, failed, unread, open := agentturn.ToolDecision{}, false, false, false
 	if r, ok := e.siblingReading(info, a); ok {
-		out, failed, v = r.out, r.failed, r.verdict
+		out, failed, open, v = r.out, r.failed, r.open, r.verdict
 	} else {
-		var (
-			open bool
-			err  error
-		)
+		var err error
 		out, failed, open, err = e.evaluate(ctx, a, info, &v)
 		if err != nil {
 			return nil, err
 		}
-		unread = failed && ctx.Err() != nil || !e.settle(ctx, info, &v, &out, open)
+		unread = failed && ctx.Err() != nil || !e.settle(ctx, info, &v, &out, &open)
 	}
-	d := deferredCall{info: info, args: out.Args, scope: GrantScopeFromContext(ctx)}
+	d := deferredCall{info: info, args: out.Args, open: open, scope: GrantScopeFromContext(ctx)}
 	if out.Args != nil {
 		// The verdict is about the rewrite, so a reviewer is shown it.
 		d.info.Args = out.Args
@@ -1383,12 +1383,13 @@ const keptRuns = 256
 // block because the call's subjects, or a rewrite's, could not be
 // evaluated, which is kept like any other block; a reading whose hook
 // failed, or that failed while the decision's context was done, is
-// never kept.
+// never kept. open is a deferral's a reviewer may still answer.
 type reading struct {
 	tool    agenttool.Tool
 	args    json.RawMessage
 	own     bool
 	failed  bool
+	open    bool
 	out     agentturn.ToolDecision
 	verdict Verdict
 }
@@ -1611,10 +1612,10 @@ func (e *Engine) readSibling(ctx context.Context, a active, info agentturn.ToolC
 	sib := agentturn.ToolCallInfo{RunID: info.RunID, Turn: info.Turn, Call: c, Tool: e.sibling(ctx, c.Name), Args: callArgs(c), Batch: info.Batch, Index: i}
 	v := Verdict{RunID: info.RunID, Turn: info.Turn, CallID: c.CallID, Tool: c.Name, By: ByPolicy}
 	out, failed, open, err := e.evaluate(ctx, a, sib, &v)
-	if err != nil || failed && ctx.Err() != nil || !e.settle(ctx, sib, &v, &out, open) {
+	if err != nil || failed && ctx.Err() != nil || !e.settle(ctx, sib, &v, &out, &open) {
 		return reading{}, false
 	}
-	r = reading{tool: sib.Tool, args: sib.Args, failed: failed, out: out, verdict: v}
+	r = reading{tool: sib.Tool, args: sib.Args, failed: failed, open: open, out: out, verdict: v}
 	e.mu.Lock()
 	if b := e.batchFor(key, info.RunID, len(info.Batch)); b != nil {
 		if _, kept := b.readings[i]; !kept {
