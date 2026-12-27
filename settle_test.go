@@ -895,6 +895,9 @@ func TestAReleaseNamesWhoAllowedTheCall(t *testing.T) {
 						want.JudgedBy = ""
 					}
 					want.Hooked = strings.HasPrefix(tt.name, "a hook") && !stop && !restart
+					if tt.name == "a rule" && !stop && !restart {
+						want.AllowedBy = []Allowed{{Rule: &Rule{Tool: "bash", Spec: "ls:*"}}}
+					}
 					if answers[0].CallID != "call_a" || answers[0].By != want.By {
 						t.Errorf("answer = %+v, want by %s", answers[0], want.By)
 					}

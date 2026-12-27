@@ -38,6 +38,18 @@ var (
 	ErrDefaultNote = errors.New("agentpolicy: an allow default takes no note")
 )
 
+// Allowed is what allowed one part of a call: see [Verdict.AllowedBy].
+type Allowed struct {
+	// Rule is the rule, and nil when no rule names the part and the policy's
+	// default allowed it. A person's "yes, always" allows as a rule does: the
+	// rule is the one [Engine.Grant] or [Engine.GrantSet] added, and its
+	// Source is the grant's, by which a host knows its own.
+	Rule *Rule
+	// Confined is set when Rule is no allow rule but a bare ask, which did not
+	// ask because the call runs confined ([WithConfinement]).
+	Confined bool
+}
+
 // Verdict is what was decided and why, for recording: the engine's
 // decision on a call, a hold and its release, a grant, a guard's
 // verdict on content, or a reviewer's answer to a deferred call. The
@@ -69,6 +81,22 @@ type Verdict struct {
 	// reviewer's answer clears it, as it does Rule. It is not on the record:
 	// a held call released after a restart does not say it.
 	Hooked bool
+	// AllowedBy says what allowed each part of a call the policy itself
+	// allowed: one for every subject its splitter gave, in their order, and
+	// one for a call that is not split. Rule names the rule of one part, the
+	// first, so of `cat a | python b` it may say bash(cat:*) while the default
+	// allowed the rest; a reader that asks whether a rule covers the whole
+	// call asks this. A constraint allows nothing and has none here.
+	//
+	// It is set on an Allow, and on the Defer of a call the policy allowed and
+	// holds (Held) and the release of one. It is nil whenever something else
+	// decided the call or its action: a hook that made it stricter, an
+	// answering hook, a reviewer, a person, an approval for one use, an answer
+	// that stopped the turn; and on every verdict that decides no call, a
+	// grant's among them. It is not on the record, as Hooked is not, so the
+	// release of a held call after a restart has none. Nil on an Allow
+	// therefore never says that a rule covers the call.
+	AllowedBy []Allowed
 	// Reason is the stable text behind the action, the same text the
 	// model reads when the action blocks a call.
 	Reason string
@@ -1158,7 +1186,7 @@ func (e *Engine) evaluate(ctx context.Context, a active, info agentturn.ToolCall
 		name = info.Call.Name
 	}
 	d := e.decide(ctx, a, info, e.confinement(ctx, info.Tool, info.Args), true)
-	v.Action, v.Rule, v.Reason, v.Subject, v.Confined = d.act, d.rule, d.reason, d.subject, d.c.by
+	v.Action, v.Rule, v.AllowedBy, v.Reason, v.Subject, v.Confined = d.act, d.rule, d.allowed, d.reason, d.subject, d.c.by
 	rewrite := d.rewrite
 	if rewrite != nil {
 		// The claim's rewrite is what the call runs with: the hooks are
@@ -1203,7 +1231,7 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 		}
 		switch r, cur := restrictiveness(d.Action), restrictiveness(v.Action); {
 		case r > cur:
-			v.Action, v.Reason, v.Rule, v.Subject, v.By = d.Action, d.Reason, nil, d.Subject, d.By
+			v.Action, v.Reason, v.Rule, v.AllowedBy, v.Subject, v.By = d.Action, d.Reason, nil, nil, d.Subject, d.By
 			if v.By == "" {
 				v.By = ByPolicy
 			}
@@ -1228,7 +1256,7 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			pinned = pinned || again.pinned
 			if r, cur := restrictiveness(again.act), restrictiveness(v.Action); r > cur || policy && r == cur {
 				keep := v.Subject
-				v.Action, v.Rule, v.Reason, v.Subject, v.By = again.act, again.rule, again.reason, again.subject, ByPolicy
+				v.Action, v.Rule, v.AllowedBy, v.Reason, v.Subject, v.By = again.act, again.rule, again.allowed, again.reason, again.subject, ByPolicy
 				policy, failed, own = true, again.failed, again.reason
 				if r == cur && v.Action == agentturn.Defer {
 					// The hooks that deferred with the policy still did.
@@ -1264,7 +1292,7 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			if d == nil || d.Action != agentturn.Allow {
 				continue
 			}
-			v.Action, v.Rule, v.Reason, v.By, v.Hooked = agentturn.Allow, nil, d.Reason, d.By, true
+			v.Action, v.Rule, v.AllowedBy, v.Reason, v.By, v.Hooked = agentturn.Allow, nil, nil, d.Reason, d.By, true
 			if v.By == "" {
 				v.By = ByPolicy
 			}
@@ -1343,7 +1371,7 @@ func (e *Engine) decide(ctx context.Context, a active, info agentturn.ToolCallIn
 	rc := e.confinement(ctx, info.Tool, rewrite)
 	r := e.fold(a, name, rc, subjects)
 	if restrictiveness(r.act) >= restrictiveness(d.act) {
-		d.act, d.rule, d.reason, d.subject = r.act, r.rule, r.reason, r.subject
+		d.act, d.rule, d.allowed, d.reason, d.subject = r.act, r.rule, r.allowed, r.reason, r.subject
 	}
 	d.pinned = d.pinned || r.pinned
 	d.rewrite, d.c = rewrite, rc
@@ -1351,8 +1379,8 @@ func (e *Engine) decide(ctx context.Context, a active, info agentturn.ToolCallIn
 }
 
 // decided is the policy's verdict on one call's subjects: its action,
-// rule, reason and subject; whether it is a block because the subjects
-// could not be read; a facts claim's rewrite taken and the confinement
+// rule, reason and subject; what allowed each subject, when it is an
+// allow; whether it is a block because the subjects could not be read; a facts claim's rewrite taken and the confinement
 // of what runs. pinned says some subject's defer is not the policy's
 // own to answer: a constraint's, which holds the call to another
 // tool's question, or an ask rule's of a source that outranks the
@@ -1361,6 +1389,7 @@ func (e *Engine) decide(ctx context.Context, a active, info agentturn.ToolCallIn
 type decided struct {
 	act     agentturn.ToolAction
 	rule    *Rule
+	allowed []Allowed // of an allow, by subject
 	reason  string
 	subject string
 	failed  bool
@@ -1867,6 +1896,7 @@ func (e *Engine) fold(a active, name string, c confinement, subjects []Subject) 
 		reason  string
 		subject string
 		pinned  bool
+		allowed []Allowed
 		at      = -1
 	)
 	for i, s := range subjects {
@@ -1880,9 +1910,12 @@ func (e *Engine) fold(a active, name string, c confinement, subjects []Subject) 
 		if tool != name {
 			sc = confinement{}
 		}
-		act, r, why, ok := e.decideSubject(a, tool, sc, s.Args, s.Constrain)
+		act, r, why, confined, ok := e.decideSubject(a, tool, sc, s.Args, s.Constrain)
 		if !ok {
 			continue
+		}
+		if act == agentturn.Allow {
+			allowed = append(allowed, Allowed{Rule: r, Confined: confined})
 		}
 		if act == agentturn.Defer && (s.Constrain || e.outranks(a, tool, s.Args, sc.ok)) {
 			pinned = true
@@ -1903,7 +1936,10 @@ func (e *Engine) fold(a active, name string, c confinement, subjects []Subject) 
 			reason += ", including " + series(rest)
 		}
 	}
-	return decided{act: action, rule: rule, reason: reason, subject: subject, pinned: pinned}
+	if action != agentturn.Allow {
+		allowed = nil
+	}
+	return decided{act: action, rule: rule, allowed: allowed, reason: reason, subject: subject, pinned: pinned}
 }
 
 // series joins items as prose: "a", "a and b", "a, b and c".
@@ -1926,25 +1962,25 @@ func restrictiveness(a agentturn.ToolAction) int {
 
 // decideSubject applies the precedence to one subject. A bare ask rule
 // the confinement skips allows the subject, since the rule was what
-// would have asked. A constraint stops after the ask rules: one no
-// deny or ask rule fires for has no verdict, and ok is false.
-func (e *Engine) decideSubject(a active, tool string, c confinement, args json.RawMessage, constrain bool) (act agentturn.ToolAction, rule *Rule, reason string, ok bool) {
+// would have asked, and confined says so. A constraint stops after the ask
+// rules: one no deny or ask rule fires for has no verdict, and ok is false.
+func (e *Engine) decideSubject(a active, tool string, c confinement, args json.RawMessage, constrain bool) (act agentturn.ToolAction, rule *Rule, reason string, confined, ok bool) {
 	p := a.policy
 	if r, ok := e.match(p.Deny, tool, args, false); ok {
-		return agentturn.Block, &r, "denied by " + r.cite(), true
+		return agentturn.Block, &r, "denied by " + r.cite(), false, true
 	}
 	r, skipped, asked := e.matchAsk(a, tool, args, c.ok)
 	if asked {
-		return agentturn.Defer, &r, "approval required by " + r.cite(), true
+		return agentturn.Defer, &r, "approval required by " + r.cite(), false, true
 	}
 	if constrain {
-		return agentturn.Allow, nil, "", false
+		return agentturn.Allow, nil, "", false, false
 	}
 	if skipped {
-		return agentturn.Allow, &r, confinedReason(c.by, r), true
+		return agentturn.Allow, &r, confinedReason(c.by, r), true, true
 	}
 	if r, ok := e.match(p.Allow, tool, args, true); ok {
-		return agentturn.Allow, &r, "allowed by " + r.cite(), true
+		return agentturn.Allow, &r, "allowed by " + r.cite(), false, true
 	}
 	action, _ := p.Default.Action()
 	note := ""
@@ -1953,11 +1989,11 @@ func (e *Engine) decideSubject(a active, tool string, c confinement, args json.R
 	}
 	switch action {
 	case agentturn.Block:
-		return action, nil, "no rule allows " + tool + ": denied by default" + note, true
+		return action, nil, "no rule allows " + tool + ": denied by default" + note, false, true
 	case agentturn.Defer:
-		return action, nil, "no rule allows " + tool + ": approval required by default" + note, true
+		return action, nil, "no rule allows " + tool + ": approval required by default" + note, false, true
 	}
-	return agentturn.Allow, nil, "allowed by default", true
+	return agentturn.Allow, nil, "allowed by default", false, true
 }
 
 // match returns the first rule of list that matches the subject: the

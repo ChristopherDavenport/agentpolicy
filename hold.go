@@ -366,7 +366,7 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 				v.Reason = notReleasedReason
 			}
 		} else {
-			v.Rule, v.Hooked = d.verdict.Rule, d.verdict.Hooked
+			v.Rule, v.AllowedBy, v.Hooked = d.verdict.Rule, d.verdict.AllowedBy, d.verdict.Hooked
 			if v.Reason == "" {
 				v.Reason = releasedPrefix + d.allowed
 			}

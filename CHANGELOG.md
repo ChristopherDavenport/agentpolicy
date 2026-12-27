@@ -54,6 +54,12 @@ versions may break the API.
   hook's, which no grant answers, and need not call the hook again. It is
   on the verdict of `Decide`, `Would`, `Deferred` and a release, and not on
   the record.
+- Added: `Verdict.AllowedBy`, what allowed each part of a call the policy
+  itself allowed: the rule, or none for the default's allow, and whether the
+  rule is an ask that confinement skipped. `Rule` names the first part's
+  alone, so of `cat a | python b` it says `bash(cat:*)` where the default
+  allowed the rest. It is nil when a hook, a reviewer, a person or a stop
+  decided the call, and not on the record.
 - Added: `Review.JudgedBy` and `Verdict.JudgedBy`, recorded as
   `judged_by`, where the host says the judgement can be read; and
   `Verdict.AtBound`, recorded as `at_bound`, on a call the denial bound

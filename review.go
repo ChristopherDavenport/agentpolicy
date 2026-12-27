@@ -589,7 +589,7 @@ func (e *Engine) cutOffCall(ctx context.Context, runID string, p agentturn.Pendi
 			info := agentturn.ToolCallInfo{RunID: runID, Call: call, Tool: tool, Args: args, Index: -1}
 			out, _, open, err := e.evaluate(ctx, e.active(ctx), info, &v)
 			if err != nil {
-				v.Action, v.Rule, v.Subject, v.By = agentturn.Defer, nil, "", ByPolicy
+				v.Action, v.Rule, v.AllowedBy, v.Subject, v.By = agentturn.Defer, nil, nil, "", ByPolicy
 				v.Reason = call.Name + " hook failed: " + err.Error()
 			}
 			if v.Action == agentturn.Block {
@@ -603,7 +603,7 @@ func (e *Engine) cutOffCall(ctx context.Context, runID string, p agentturn.Pendi
 				// dispatch it repeats, so the rewrite runs again only
 				// when its tool says the rewrite is safe to.
 				if rr := agenttool.ReplayOf(ctx, tool, out.Args); rr != agenttool.ReplaySafe {
-					v.Action, v.Rule, v.Hooked, v.Subject, v.By = agentturn.Block, nil, false, "", ByPolicy
+					v.Action, v.Rule, v.AllowedBy, v.Hooked, v.Subject, v.By = agentturn.Block, nil, nil, false, "", ByPolicy
 					v.Reason = "not run again: a hook rewrote the arguments, and replay is " + rr.String() + " for the rewrite"
 					return refuse(cutOffText)
 				}

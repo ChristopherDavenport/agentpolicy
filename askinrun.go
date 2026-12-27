@@ -139,7 +139,7 @@ func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCa
 		e.mu.Unlock()
 		if stop != nil {
 			v.Held = true
-			v.Action, v.Rule, v.Hooked, v.Reason = agentturn.Block, nil, false, stoppedReason(stop.callID, stop.about)
+			v.Action, v.Rule, v.AllowedBy, v.Hooked, v.Reason = agentturn.Block, nil, nil, false, stoppedReason(stop.callID, stop.about)
 			return &agentturn.ToolDecision{Action: agentturn.Block, Reason: v.Reason, By: ByPolicy, Held: true, Subject: v.Subject}, true
 		}
 		if open {
@@ -160,7 +160,7 @@ func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCa
 // names no rule and no hook, and keeps the subject the question was about.
 func answered(v *Verdict, ans asked) *agentturn.ToolDecision {
 	decided := *ans.decision
-	v.Action, v.By, v.Reason, v.Rule, v.Hooked = decided.Action, decided.By, decided.Reason, nil, false
+	v.Action, v.By, v.Reason, v.Rule, v.AllowedBy, v.Hooked = decided.Action, decided.By, decided.Reason, nil, nil, false
 	if decided.Subject == "" {
 		decided.Subject = v.Subject
 	}
