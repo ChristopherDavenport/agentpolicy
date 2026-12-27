@@ -16,7 +16,9 @@
 // that cannot be read is an error: the guard's hook then fails the
 // call, and Engine.Answers turns the reviewer's error into a refusal,
 // so both fail closed. A reviewer given a timeout reports TimedOut
-// instead, which the record keeps apart from a refusal.
+// instead, which the record keeps apart from a refusal. The same
+// reviewer serves agentpolicy.WithReviewer, inside the run, where an
+// error and a timeout leave the call to the person.
 package classify
 
 import (
@@ -262,7 +264,7 @@ func NewReviewer(model openresponses.Streamer, modelName, rubric string, opts ..
 // model's reason. When the reviewer's own timeout runs out it returns
 // TimedOut and no error; a cancelled ctx, a model failure and an
 // unreadable answer are errors, which Engine.Answers turns into
-// refusals.
+// refusals and agentpolicy.WithReviewer leaves to the person.
 func (r *Reviewer) Review(ctx context.Context, info agentturn.ToolCallInfo, v agentpolicy.Verdict) (agentpolicy.Review, error) {
 	parent := ctx
 	if r.o.timeout > 0 {

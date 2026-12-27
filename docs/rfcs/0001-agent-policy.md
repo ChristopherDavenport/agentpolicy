@@ -1,6 +1,6 @@
 # RFC 0001: Agent Policy
 
-Status: draft 0.5
+Status: draft 0.6
 Author: Christopher Davenport
 Discussion: to be opened against this repository. The Go module at its
 root is the reference binding. agentturn RFC 0001 is the loop whose
@@ -564,7 +564,7 @@ off, so every ask rule asks.
 
 ## Deciding a call
 
-A call is decided in four steps.
+A call is decided in five steps.
 
 1. **Split.** The call's subjects are its splitter's, its tool's
    claim's (see [Claims](#claims)), or the call itself. A splitter that fails, or returns no subjects, blocks the
@@ -590,7 +590,11 @@ A call is decided in four steps.
    backslash; how other characters are escaped is open (see below).
 3. **Fold the hooks.** A binding MAY take the host's own decision
    hooks and fold their decisions in, as [Hooks](#hooks) says.
-4. **Hold.** A call the previous steps allow is held when another call
+4. **Settle.** A call the previous steps defer may be settled without a
+   person being asked now: by a person's approval of that one call, or
+   by a reviewer, as [Approving one call](#approving-one-call) and [A
+   reviewer in the run](#a-reviewer-in-the-run) say.
+5. **Hold.** A call the previous steps allow is held when another call
    of its batch asks, as [The batch hold](#the-batch-hold) says.
 
 The decision the loop receives carries the verdict's action and
@@ -601,7 +605,12 @@ model reads as the call's output.
 
 The same policy and the same call in the same batch MUST give the same
 verdict, and deciding MUST NOT call a model or perform I/O beyond what
-the host's matchers, splitters, hooks and tools do.
+the host's matchers, splitters, hooks, tools and reviewer do.
+
+A binding MAY offer a **preview** of the verdict, before the hold. A
+preview makes the first three steps alone: it MUST NOT ask a reviewer,
+count toward the denial bound or use up an approval, and nothing is run
+on its word.
 
 ### Hooks
 
@@ -643,8 +652,9 @@ none), and the subject the policy deferred on. The defer is the
 policy's own only when no subject's defer is a constraint's, which
 holds the call to another tool's question, as `ask tainted` over a
 constraint source's subject does, and none is an ask rule's of a
-source that outranks the host's own, whose rank is 0: the host's hook
-answers no more than the host's own grant could. An answering hook
+source that outranks the host's own, whose rank is 0, whether or not
+that rule is the first to ask and so the one the verdict names: the
+host's hook answers no more than the host's own grant could. An answering hook
 never lifts a block, a defer an ordinary hook raised or joined, a
 defer a constraint or an outranking source's ask rule raised, or a hold: a
 call it allows is still held when another call of its batch asks, so it
@@ -668,6 +678,69 @@ sibling read with no tool, or with another tool than the loop hands, is
 decided again. A reading that could not be made, a hook having
 failed or the decision's context being done, is not kept, as for the
 hold.
+
+### Approving one call
+
+A person may approve one exact call for one use, one a reviewer refused
+say. The next call the policy defers in the same conversation, with the
+same tool and arguments that are the same JSON value, both as the model
+gave them, is allowed, by `human`, with no rule and the reason `approved
+once by a person, for call I`, `I` the ID of the call approved, and the
+approval is gone. It lifts any defer, a hook's and an outranking
+source's included, since the person those ask for gave it, and it lifts
+no block. It is not a grant: it adds no rule, and a call allowed without
+it does not use it. It is used by the first reading of the call, a
+sibling's included, and a later reading of that call in its turn is the
+same use. The approval is a verdict: allow, by `human`, the reason
+`approved once by a person`, the kind `approve_once`, and the call ID,
+tool and scope it was given for. Approving a call that is already
+approved and not yet used changes nothing.
+
+### A reviewer in the run
+
+A host MAY give the engine a reviewer (see [Answers without a
+human](#answers-without-a-human)) to answer the policy's own question
+while the run goes on. It is asked about a defer that an answering hook
+may answer and none did, and about no other: never a block, a hook's
+defer, a constraint's, or one an ask rule of an outranking source makes.
+It sees the arguments the call would run with. Its answer becomes:
+
+| outcome | action | reason | decider |
+| --- | --- | --- | --- |
+| approved | allow, with its note | `approved by reviewer`, `: reason` when given | the reviewer's |
+| refused | block | the refusal text of [Answers without a human](#answers-without-a-human) | the reviewer's |
+| left to the person | defer | the policy's, `; left to a person by reviewer`, `: reason` when given | `policy` |
+| timed out | defer | the policy's, `; reviewer timed out` | `policy` |
+| failed | defer | the policy's, `; reviewer failed: E` | `policy` |
+| approved with other arguments | defer | the policy's, `; the reviewer approved other arguments` | `policy` |
+
+A failure is never an allow. An allowed or blocked call has no rule.
+The answer is the call's reading wherever its batch reads it, so a call
+the reviewer approves or refuses holds nothing.
+
+A call MUST be judged once: the answer is kept for the run's turn, by
+the call and the arguments it was judged with, across a change of rules
+too, though the rules of the moment come first: a call they now deny,
+or that is now the person's to answer, is decided so. An answer cut off
+by the end of the decision's context is not kept or counted.
+
+The **denial bound** is counted in the run as well, for each
+conversation, by the grant scope of the decision's context. Approvals
+and refusals count, and what is left to the person does not. The call
+whose refusal reaches the bound is deferred to the person, with the
+policy's reason, `; denied by reviewer`, `: reason` when given, and `;
+the reviewer denial bound was reached`. Every call after it that the
+reviewer would be asked about is deferred without asking it, with the
+last clause alone. Their verdicts are marked at the bound. A person's
+answer to such a call, given in the run or at its end, starts the count
+again, as the host's reset does.
+
+A host MAY say, for a decision, that no person is there. A call that
+would be left to one is then blocked, by `policy`: `The call needs a
+person's approval and nobody is there to give it; it did not run. ` and
+the refusal text's last sentence, or at the bound `The reviewer denial
+bound was reached and nobody is there to approve the call; it did not
+run. ` and that sentence, with the terminate hint, which ends the run.
 
 ### The batch hold
 
@@ -875,7 +948,14 @@ host does when a conversation ends. A context derived from a scoped
 one carries the scope, so a sub-agent run from a tool call is decided
 under its parent's scope unless the host gives its context a scope of
 its own; a host that scopes grants to a conversation by other means
-puts the conversation's key here and lets the engine keep the scope. One engine serves every agent of a
+puts the conversation's key here and lets the engine keep the scope.
+A context MAY also name scopes it **inherits**, for an agent that has a
+scope of its own and should have what its maker was granted: a subject
+is then decided against the inherited scopes' sets too, after the
+others, but their allow rules shadow no ask rule, so they answer only
+what no rule asks about. Their deny and ask rules apply in full. What
+the agent is granted, its denial bound and its approvals are its own
+scope's. One engine serves every agent of a
 host, and a grant set had no run, so a skill the main agent opened
 granted its tools to a sub-agent that never opened it; the scope is
 how that question (#18) was answered.
@@ -979,7 +1059,9 @@ engine remembers every call it deferred, asked and held, under the
 call's own run, so one engine serves every agent of a host and a
 decision in one run never touches another's. It forgets a call once a
 resumed run has taken it, and forgets a run on the host's word when
-the run ends another way.
+the run ends another way. It MAY also forget the oldest of many runs,
+whose calls are then answered from the pending entry, as after a
+restart.
 
 A call a tool made, a nested call, has a parent: the call whose tool
 made it. The loop settles a nested call it defers inline, by asking the
@@ -1083,9 +1165,11 @@ the host's, a model, or a front that asks a person. It receives the
 call as the decision saw it and the verdict that deferred it, with
 the arguments a hook rewrote the call to in place of the model's,
 since those are what the verdict is about, and
-answers with an outcome, **approved**, **refused** or **timed out**, a
+answers with an outcome, **approved**, **refused**, **timed out** or
+**left to the person**, a
 reason, replacement arguments for an approval, a note for the model,
-and who answered, `agent` when it says nothing.
+who answered, `agent` when it says nothing, and where its judgement can
+be read, which the verdict carries as given.
 
 Answering a run's pending calls with a reviewer, per pending call in
 order:
@@ -1154,7 +1238,11 @@ order:
   reason. A call already answered is refused the same way.
 - Every other call goes to the reviewer.
 
-A reviewer's answer becomes:
+A call the reviewer leaves to the person gets no answer and is not
+counted: the host is told it has none, no held call is released, and the
+host completes with a release that adds the person's answer.
+
+A reviewer's other answers become:
 
 | outcome | answer | verdict reason | decider |
 | --- | --- | --- | --- |
@@ -1193,8 +1281,9 @@ told the bound was reached. Every answer that is not an approval
 counts, a timeout and a failed review included; a call answered
 without the reviewer does not, nor does the refusal of a reviewer's
 rewrite above. The reference bound is three
-consecutive, or ten within the last fifty. The count persists across
-answers until the host resets it, which it does at each new user
+consecutive, or ten within the last fifty. The count is the
+conversation's, the grant scope the run's calls were decided under, and
+persists across answers until the host resets it, which it does at each new user
 message.
 
 Answering completes with a release, so the held calls are answered
@@ -1328,6 +1417,8 @@ A verdict is what was decided and why:
 | rule | the rule that fired, the rule a confined call passed over, or the rule granted; none for the default, a hook's stricter action, an answering hook's allow, a guard or a reviewer |
 | reason | the stable text; for a block of a call, what the model reads |
 | by | the decider: `policy`, `agent` or `human`; empty for a guard's, whose decider is the guard |
+| judged by | where a reviewer's judgement of the call can be read, as the reviewer gave it; empty otherwise |
+| at bound | set on a call the denial bound kept a reviewer from settling in the run |
 | held | set on a hold, and on the release or refusal that answers it |
 | subject | the text of the subject whose verdict the fold kept, or of the part a hook decided on; empty for a call no splitter split and no hook named a part of |
 | confined | what confines the call, whatever the action; empty when unconfined or unnamed |
@@ -1365,8 +1456,9 @@ with `ns` set to `agentpolicy:verdict` and `data` a JSON object:
 | `source_hash` | the rule's source's hash, the digest of the settings file or the skill frontmatter the rule was read from, so a reader says which version of the source a decision or a grant was built from and not only its name |
 | `note` | the rule's note, whatever its source |
 | `reason`, `by`, `held`, `subject`, `confined` | as the verdict names them |
+| `judged_by`, `at_bound` | as the verdict names them |
 | `quarantined` | an array naming each quarantined item by reference, `{"type", "id"?, "call_id"?}`, from its Open Responses form; never its content, so its text is redacted with the entry that holds it and is not copied into this one |
-| `grant` | the kind of a grant, a revocation or a replacement: `"grant"`, `"grant_over"`, `"activate"`, `"grant_set"`, `"revoke"`, `"revoke_scope"` or `"replace"` |
+| `grant` | the kind of a grant, a revocation or a replacement: `"grant"`, `"grant_over"`, `"approve_once"`, `"activate"`, `"grant_set"`, `"revoke"`, `"revoke_scope"` or `"replace"` |
 | `scope` | the grant scope's key a grant set or a revocation was made under |
 | `over` | on a grant over, `{"rule", "source"?}`: the ask rule it answered, in string form, and its source's name |
 | `set` | on an activation, `{"rank"?, "trusted"?, "allow"?, "deny"?, "ask"?, "notes"?}`: the source's rank and trust, each list as rule strings in order, and `notes` mapping a list's name, `"allow"`, `"deny"` or `"ask"`, to an object mapping a rule's string form to its note, so one rule in two lists keeps both; the source's name and hash are the record's `source` and `source_hash`; `{}` for a set that keeps nothing |
@@ -1445,16 +1537,18 @@ The root module of this repository is the reference binding.
 | model-backed output | `classify.WithEveryTurn()` to judge a turn that is not final |
 | hooks | `WithHooks(fns…)`; answering hooks `WithAnsweringHooks(fns…)`; a hook's subject is `agentturn.ToolDecision.Subject` |
 | offering tools | `Engine.Removes(tool)`, `Engine.Filter(tools)`, `Engine.ToolProvider(base)` for `agentturn.Config.ToolProvider` |
-| grants | `Engine.Grant`, `Engine.GrantOver`; `Engine.GrantSet` → granted and `[]Refusal{Rule, Reason}`, `Engine.Revoke`, `Engine.Grants`; the scope: `ContextWithGrantScope(ctx, scope)`, `GrantScopeFromContext(ctx)`, `Engine.GrantsFor(ctx)`, `Engine.RevokeScope(ctx)`; the kind: `GrantKind`, `KindGrant`, `KindGrantOver`, `KindActivate`, `KindGrantSet`, `KindRevoke`, `KindRevokeScope`, `KindReplace` |
+| grants | `Engine.Grant`, `Engine.GrantOver`; `Engine.GrantSet` → granted and `[]Refusal{Rule, Reason}`, `Engine.Revoke`, `Engine.Grants`; the scope: `ContextWithGrantScope(ctx, scope)`, `GrantScopeFromContext(ctx)`, `ContextWithInheritedScope(ctx, scope)`, `Engine.GrantsFor(ctx)`, `Engine.RevokeScope(ctx)`; the kind: `GrantKind`, `KindGrant`, `KindGrantOver`, `KindApproveOnce`, `KindActivate`, `KindGrantSet`, `KindRevoke`, `KindRevokeScope`, `KindReplace` |
 | deferred calls | `Engine.Deferred`, `Engine.Runs`, `Engine.Forget` |
 | release | `Engine.Release(ctx, end, answers…)`; `ErrUnanswered`; `Engine.Resumed(ctx, end, answers, next)` with the end the resume returned; `Engine.ForgetAnswers(runID)` |
 | asking in the run | `WithAskInRun()`, through the elicitor on the hook's context (`agentturn.Ask`); the decider is `agenttool.Answer.By` |
-| reviewer | `Reviewer`, `ReviewerFunc`, `Review{Outcome, Reason, Args, Note, By}`, `Outcome` (`Refused`, `Approved`, `TimedOut`); `Engine.Answers(ctx, r, end)`, whose refusals carry the verdict's reason as `agentturn.Answer.Reason`; a call that may have run is `agentturn.PendingCall.MayHaveRun` |
+| approving one call | `Engine.ApproveOnce(ctx, call)` |
+| reviewer in the run | `WithReviewer(r, attended)` |
+| reviewer | `Reviewer`, `ReviewerFunc`, `Review{Outcome, Reason, Args, Note, By, JudgedBy}`, `Outcome` (`Refused`, `Approved`, `TimedOut`, `LeftToPerson`); `Engine.Answers(ctx, r, end)`, whose refusals carry the verdict's reason as `agentturn.Answer.Reason`; a call that may have run is `agentturn.PendingCall.MayHaveRun` |
 | cut-off calls | `WithNeverStarted(fn)`; the tool from the pending call or `WithTools`; the output a call has where it ran from `agentturn.PendingCall.Ran` and `RanWhere`; `agentturn.PendingUndispatched` is approved for the resume, `agentturn.PendingRejected` answered as refused, in `PendingCall.Refused`'s words when it has them |
 | nested calls | `agentturn.ToolCallInfo.Parent` non-empty: decided and reported, no deferral remembered |
-| denial bound | `DenialBound{Consecutive, Total, Window}`, `DefaultDenialBound`, `WithDenialBound`, `ErrDenialBound`, `Engine.ResetReviews` |
+| denial bound | `DenialBound{Consecutive, Total, Window}`, `DefaultDenialBound`, `WithDenialBound`, `ErrDenialBound`, `Engine.ResetReviews(ctx)` |
 | decider | `ByPolicy`, `ByAgent`, `ByHuman` |
-| verdict | `Verdict{RunID, Turn, CallID, Tool, Guard, Action, Rule, Reason, By, Held, Subject, Confined, Quarantined, Grant, Source, Scope, Set, Refused, Over, Policy}`; `WithObserver(fn)`, which adds an observer |
+| verdict | `Verdict{RunID, Turn, CallID, Tool, Guard, Action, Rule, Reason, By, JudgedBy, AtBound, Held, Subject, Confined, Quarantined, Grant, Source, Scope, Set, Refused, Over, Policy}`; `WithObserver(fn)`, which adds an observer |
 | record | `VerdictNS = "agentpolicy:verdict"`; `Verdict.Record()` → namespace and bytes |
 | presets | `Tools{Read, Edit, Execute}`; `Suggest`, `AutoEdit`, `FullAuto` |
 | guard | `guard.Guard{Name, Check}`, `guard.New`; `guard.Input{Items, Instructions}`, `guard.Message`, `guard.Output{Response, Results, Final}` and `Output.Answer()`; `guard.Verdict{Action, Reason, Items, Instructions, Quarantine}`, the quarantine kept with `agentturn.Quarantine` |
@@ -1644,6 +1738,27 @@ when a rule is added or changed, a reason text included, since the
 model reads it; a rule's removal, or a change that makes a conforming
 engine non-conforming, is a breaking change to the module and is
 listed in the changelog as one.
+
+## Changes since 0.5
+
+- A reviewer MAY be asked in the run, and MAY leave a call to the person
+  ([A reviewer in the run](#a-reviewer-in-the-run), [Answers without a
+  human](#answers-without-a-human)). Draft 0.5 asked one only about a
+  run that had ended, where a refusal could not go back to an agent
+  still at work, and a reviewer had no way to say a call was not its to
+  settle.
+- A person MAY approve one exact call for one use ([Approving one
+  call](#approving-one-call)).
+- The denial bound is counted for each conversation. Draft 0.5 counted
+  it for the engine, so one agent's refusals ended another's run.
+- A context MAY inherit the grant sets of other scopes ([Grant
+  sets](#grant-sets)), so one engine decides the calls of an agent and
+  of those it makes. A host had to decide a made agent's calls on a
+  preview under each scope in turn.
+- An answering hook is kept from an ask an outranking source's rule
+  makes even when another rule asks first ([Hooks](#hooks)).
+- A verdict and its record carry where a reviewer's judgement can be
+  read, `judged_by`, and that the denial bound was reached, `at_bound`.
 
 ## Changes since 0.4
 

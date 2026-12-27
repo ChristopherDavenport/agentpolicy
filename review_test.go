@@ -340,7 +340,7 @@ func TestAnswersDenialBound(t *testing.T) {
 		}
 	}
 	// An approval resets the run of refusals.
-	e.ResetReviews()
+	e.ResetReviews(context.Background())
 	for _, r := range []Reviewer{refuse, refuse, approve, refuse, refuse} {
 		if _, err := answersResumed(ctx, e, r, pendingEnd("r", c)); err != nil {
 			t.Fatalf("interleaved: %v", err)
@@ -362,7 +362,7 @@ func TestAnswersDenialBound(t *testing.T) {
 		}
 	}
 	// The window slides: an old refusal falls out.
-	e.ResetReviews()
+	e.ResetReviews(context.Background())
 	for i, r := range []Reviewer{refuse, refuse, approve, approve, approve, refuse} {
 		if _, err := answersResumed(ctx, e, r, pendingEnd("r", c)); err != nil {
 			t.Errorf("sliding review %d: %v", i, err)
@@ -378,7 +378,7 @@ func TestAnswersDenialBound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.ResetReviews()
+	e.ResetReviews(context.Background())
 	if _, err := answersResumed(ctx, e, refuse, pendingEnd("r", c)); err != nil {
 		t.Errorf("after reset: %v", err)
 	}

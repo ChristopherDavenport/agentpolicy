@@ -448,6 +448,13 @@ decisions, since a rule has nothing to tell the model beyond its
 reason. `Decide` never calls a model; the reviewer the front passes in
 may.
 
+The same `Reviewer` can also be given to `Build`, `WithReviewer`, and is
+then asked by `Decide` while the run goes on, about the asks an
+answering hook may answer. It differs from `Answers` in what a failure
+means: at the run's end the engine is asked for an answer and refuses,
+and in the run a person can still be asked, so the call is left to them.
+RFC 0001, A reviewer in the run.
+
 ### Presets
 
 `Suggest`, `AutoEdit` and `FullAuto` return a `Policy` over a given
@@ -572,7 +579,10 @@ this package's. The reviewer takes a timeout and reports it as
   prompt answered, and an engine rebuilt from it decides the same,
   absent the scoped grants `Engine.Grants` reports, which last only as
   long as their source.
-- `Decide` never calls a model or opens a socket.
+- `Decide` never calls a model or opens a socket. A `WithReviewer`
+  reviewer it asks is the host's, and `Would` asks none.
+- No failure of a reviewer is an approval, and a reviewer's or a
+  person's approval of a call never beats a deny.
 - Every decision, every hold and release, every grant, every guard
   verdict and every reviewer answer reaches the observer exactly once.
 - The same `Policy` and the same call in the same batch give the same

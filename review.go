@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -26,15 +28,24 @@ const (
 	// TimedOut means the reviewer gave no answer in time. The call does
 	// not run, and the record says why, distinct from a refusal.
 	TimedOut
+	// LeftToPerson means the reviewer does not settle the call: a person
+	// does, as if it had not been asked. Under [WithReviewer] the
+	// policy's ask stands; [Engine.Answers] returns no answer for the
+	// call, and [ErrUnanswered]. It is no refusal, and is not counted
+	// toward the [DenialBound].
+	LeftToPerson
 )
 
-// String returns "refused", "approved" or "timed_out".
+// String returns "refused", "approved", "timed_out" or
+// "left_to_person".
 func (o Outcome) String() string {
 	switch o {
 	case Approved:
 		return "approved"
 	case TimedOut:
 		return "timed_out"
+	case LeftToPerson:
+		return "left_to_person"
 	}
 	return "refused"
 }
@@ -64,6 +75,10 @@ type Review struct {
 	// decision's decider; the engine's own fail-closed answers, a
 	// timeout and a review that failed, are [ByPolicy].
 	By string
+	// JudgedBy says where the judgement can be read, for the record: the
+	// ID of the judge's own session, say. The engine reads nothing into
+	// it and puts it on [Verdict.JudgedBy] whatever the outcome.
+	JudgedBy string
 }
 
 // Reviewer answers a deferred call without a human: Codex's
@@ -71,7 +86,9 @@ type Review struct {
 // a test double. It receives the call as the hook saw it and the
 // verdict that deferred it, and says who answered through Review.By. A
 // model-backed one lives in the classify package; the engine never
-// calls a model itself.
+// calls a model itself. One reviewer serves both ways to use it:
+// [WithReviewer], while the run goes on, and [Engine.Answers], on a
+// run that ended waiting.
 type Reviewer interface {
 	Review(ctx context.Context, info agentturn.ToolCallInfo, v Verdict) (Review, error)
 }
@@ -84,11 +101,17 @@ func (f ReviewerFunc) Review(ctx context.Context, info agentturn.ToolCallInfo, v
 	return f(ctx, info, v)
 }
 
-// DenialBound is when [Engine.Answers] stops answering: after
+// DenialBound is when a reviewer stops being the one to answer: after
 // Consecutive refusals in a row, or Total refusals within the last
-// Window reviews. A zero field means no bound on that axis. Every
-// answer that is not an approval counts as a refusal, a timeout and a
-// failed review included.
+// Window reviews. A zero field means no bound on that axis. The count is
+// a conversation's, the grant scope its calls are decided under
+// ([ContextWithGrantScope]), so one agent's refusals never send another
+// agent's calls to the person; a host that sets no scope has one count.
+//
+// [Engine.Answers] counts every answer that is not an approval as a
+// refusal, a timeout and a failed review included. A [WithReviewer]
+// reviewer's timeout or failure leaves the call to the person, refuses
+// nothing and is not counted.
 type DenialBound struct {
 	Consecutive int
 	Total       int
@@ -266,7 +289,14 @@ func cleanReason(reason string) string {
 // held calls are refused with it, and the answers are returned with
 // [ErrDenialBound] so the front can say why. The bound counts the
 // reviews of the calls [Engine.Resumed] settled, across runs until
-// [Engine.ResetReviews], and those of this end on top.
+// [Engine.ResetReviews], and those of this end on top. They are counted
+// under the grant scope the run's calls were decided under, or ctx's
+// when the engine no longer keeps the run.
+//
+// A call the reviewer leaves to the person ([LeftToPerson]) gets no
+// answer, and then no held call is released either: the answers so far
+// are returned with [ErrUnanswered], naming the call, and the front asks
+// the person and passes theirs with these to [Engine.Release].
 //
 // Answers completes with [Engine.Release], so a pending call it could
 // not answer is [ErrUnanswered], returned with the answers and joined
@@ -297,8 +327,11 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		ctx = agentturn.ContextWithRunID(ctx, end.RunID)
 	}
 	answers := make([]agentturn.Answer, 0, len(end.Pending))
-	var outcomes []bool
-	gen := e.active(ctx).gen
+	var (
+		outcomes []bool
+		left     []string
+	)
+	gen, conv := e.active(ctx).gen, e.conversation(ctx, end.RunID)
 	for _, p := range end.Pending {
 		call := p.Call
 		if call == nil {
@@ -315,6 +348,10 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		if kept, ok := e.keptAnswer(end.RunID, call.CallID, gen); ok {
 			// Answered for a resume that did not take it: the same answer,
 			// without asking again.
+			if kept.left {
+				left = append(left, call.CallID+" ("+call.Name+")")
+				continue
+			}
 			answers = append(answers, kept.answer)
 			if kept.reviewed {
 				outcomes = append(outcomes, kept.verdict.Action == agentturn.Allow)
@@ -350,6 +387,11 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
 		}
+		if err == nil && rev.Outcome == LeftToPerson {
+			left = append(left, call.CallID+" ("+call.Name+")")
+			e.keepAnswer(end.RunID, answeredCall{answer: agentturn.Answer{CallID: call.CallID}, left: true, gen: gen})
+			continue
+		}
 		if err == nil && rev.Outcome == Approved && rev.Args == nil {
 			rev.Args = args
 		}
@@ -375,7 +417,7 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		e.keepAnswer(end.RunID, answeredCall{answer: ans, verdict: verdict, reviewed: true, gen: gen})
 		outcomes = append(outcomes, verdict.Action == agentturn.Allow)
 	}
-	bounded := e.wouldBound(outcomes)
+	bounded := e.wouldBound(conv, outcomes)
 	if bounded {
 		for i := range answers {
 			if answers[i].Output != nil {
@@ -388,7 +430,13 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		// The bound stopped the turn, not any one call's answer.
 		stop = boundStoppedReason
 	}
-	answers, err := e.release(ctx, end, stop, answers...)
+	var err error
+	if len(left) > 0 {
+		// The held calls wait for the person's answer too.
+		err = fmt.Errorf("%w: %s", ErrUnanswered, strings.Join(left, ", "))
+	} else {
+		answers, err = e.release(ctx, end, stop, answers...)
+	}
 	switch {
 	case bounded && err != nil:
 		return answers, errors.Join(ErrDenialBound, err)
@@ -686,7 +734,7 @@ func (e *Engine) recall(runID string, p agentturn.PendingCall) (agentturn.ToolCa
 // the model so rather than that the call did not run. Each of those
 // carries the verdict's reason, for the session's decision entry.
 func answer(call *openresponses.FunctionCall, info agentturn.ToolCallInfo, rev Review, err error, mayHaveRun bool) (agentturn.Answer, Verdict) {
-	v := Verdict{RunID: info.RunID, Turn: info.Turn, CallID: call.CallID, Tool: call.Name, Action: agentturn.Block, By: by(rev)}
+	v := Verdict{RunID: info.RunID, Turn: info.Turn, CallID: call.CallID, Tool: call.Name, Action: agentturn.Block, By: by(rev), JudgedBy: rev.JudgedBy}
 	refuse := func(text string) agentturn.Answer {
 		return agentturn.Output(openresponses.NewFunctionCallOutput(call.CallID, text)).WithBy(v.By).WithReason(v.Reason)
 	}
@@ -697,7 +745,7 @@ func answer(call *openresponses.FunctionCall, info agentturn.ToolCallInfo, rev R
 		return refuse(notRun(reviewerFailedText, mayHaveRun)), v
 	case rev.Outcome == Approved:
 		v.Action = agentturn.Allow
-		v.Reason = withReason("approved by reviewer", rev.Reason)
+		v.Reason = withReason(approvedReason, rev.Reason)
 		if rev.Args != nil {
 			return agentturn.ApproveWith(call.CallID, rev.Args).WithNote(rev.Note).WithBy(v.By), v
 		}
@@ -732,20 +780,38 @@ func withReason(text, reason string) string {
 	return text + ": " + reason
 }
 
-// note records one review's outcome and reports whether the bound is
-// reached.
-func (e *Engine) note(approved bool) bool {
+// conversation is whose count the reviews of a run are in: the grant
+// scope its deferred calls were decided under, or ctx's for a run the
+// engine keeps none of.
+func (e *Engine) conversation(ctx context.Context, runID string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.reviews.add(e.bound, approved)
+	for _, d := range e.deferred[runID] {
+		return d.scope
+	}
+	return GrantScopeFromContext(ctx)
+}
+
+// logOf returns the count of a conversation, making it when there is
+// none. The caller holds e.mu.
+func (e *Engine) logOf(conv string) *reviewLog {
+	l := e.reviews[conv]
+	if l == nil {
+		l = &reviewLog{}
+		e.reviews[conv] = l
+	}
+	return l
 }
 
 // wouldBound reports whether reviews with the given outcomes, true for
-// an approval, would reach the bound on top of those counted so far,
-// counting nothing.
-func (e *Engine) wouldBound(outcomes []bool) bool {
+// an approval, would reach the bound on top of those counted so far for
+// the conversation, counting nothing.
+func (e *Engine) wouldBound(conv string, outcomes []bool) bool {
+	var log reviewLog
 	e.mu.Lock()
-	log := reviewLog{refused: append([]bool(nil), e.reviews.refused...), consecutive: e.reviews.consecutive}
+	if l := e.reviews[conv]; l != nil {
+		log = reviewLog{refused: slices.Clone(l.refused), consecutive: l.consecutive}
+	}
 	b := e.bound
 	e.mu.Unlock()
 	reached := false
@@ -769,6 +835,11 @@ func (l *reviewLog) add(b DenialBound, approved bool) bool {
 			l.refused = l.refused[1:]
 		}
 	}
+	return l.reached(b)
+}
+
+// reached reports whether the reviews counted reach the bound.
+func (l *reviewLog) reached(b DenialBound) bool {
 	if b.Consecutive > 0 && l.consecutive >= b.Consecutive {
 		return true
 	}
@@ -788,12 +859,15 @@ func (l *reviewLog) add(b DenialBound, approved bool) bool {
 
 // answeredCall is what [Engine.Answers] decided about one pending call:
 // the answer, the verdict to report once a resumed run takes it, and
-// whether a reviewer decided it, so it counts toward the bound then.
+// whether a reviewer decided it, so it counts toward the bound then;
+// left is set for a call the reviewer left to the person, which has
+// neither.
 type answeredCall struct {
 	callID   string
 	answer   agentturn.Answer
 	verdict  Verdict
 	reviewed bool
+	left     bool
 	// gen is the engine's count of rule changes when the call was
 	// decided: a kept answer made under other rules is decided again.
 	gen uint64
@@ -863,11 +937,14 @@ func (e *Engine) takeAnswered(runID, callID string) (answeredCall, bool) {
 	return a, true
 }
 
-// ResetReviews forgets the refusals the denial bound counts, as Codex
-// does at each new user message. A front calls it before the prompt
-// that starts a new turn.
-func (e *Engine) ResetReviews() {
+// ResetReviews forgets the refusals the denial bound counts for the
+// conversation of ctx, its grant scope, as Codex does at each new user
+// message. A front calls it before the prompt that starts a new turn,
+// and when a person answers a call the bound sent them past the engine:
+// an answer given in the run ([WithAskInRun]) or reported with
+// [Engine.Resumed] resets the count itself.
+func (e *Engine) ResetReviews(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.reviews = reviewLog{}
+	delete(e.reviews, GrantScopeFromContext(ctx))
 }

@@ -29,6 +29,8 @@ type verdictRecord struct {
 	Note       string `json:"note,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	By         string `json:"by,omitempty"`
+	JudgedBy   string `json:"judged_by,omitempty"`
+	AtBound    bool   `json:"at_bound,omitempty"`
 	Held       bool   `json:"held,omitempty"`
 	Subject    string `json:"subject,omitempty"`
 	Confined   string `json:"confined,omitempty"`
@@ -66,7 +68,9 @@ type verdictRecord struct {
 // came from, source_hash the Source.Hash of that file or frontmatter,
 // so a review of the session can say which version of a skill or a
 // settings file a grant or a decision was built from, and note saying
-// why it exists; then reason, by, held, subject and confined; and
+// why it exists; then reason, by, held, subject and confined;
+// judged_by, where a reviewer's judgement can be read, and at_bound for
+// a call the reviewer denial bound left to the person; and
 // quarantined, a reference to each item an input guard quarantined,
 // {type, id, call_id}, with no content, so the item's text is redacted
 // with the entry that holds it and not copied here. A grant or a
@@ -95,6 +99,8 @@ func (v Verdict) Record() (ns string, data []byte) {
 		Action:   actionWord(v.Action),
 		Reason:   v.Reason,
 		By:       v.By,
+		JudgedBy: v.JudgedBy,
+		AtBound:  v.AtBound,
 		Held:     v.Held,
 		Subject:  v.Subject,
 		Confined: v.Confined,

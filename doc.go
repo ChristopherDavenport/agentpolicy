@@ -38,7 +38,9 @@
 // source, a skill's allowed-tools, which Engine.Revoke takes back.
 //
 // The engine never calls a model or opens a socket: the same policy and
-// the same call always give the same verdict. Every verdict, every
+// the same call always give the same verdict, but for what a host's
+// Reviewer answers under WithReviewer and a person's Engine.ApproveOnce.
+// Every verdict, every
 // grant and every reviewer's answer reaches every observer exactly
 // once, in the order the observers were given, so a product can record
 // it beside the session.

@@ -71,6 +71,16 @@ type Verdict struct {
 	// records the verdict, and it is empty for a guard's verdict,
 	// whose decider is the guard that Guard names.
 	By string
+	// JudgedBy is where the reviewer's judgement of the call can be read,
+	// as it gave it ([Review.JudgedBy]), on whatever verdict its answer
+	// led to, a person's after it included. It is empty for a call no
+	// reviewer judged and for a reviewer that gives no such reference.
+	JudgedBy string
+	// AtBound is set on the verdict of a call the [WithReviewer] reviewer
+	// did not settle because the conversation's [DenialBound] is reached:
+	// a Defer, for the person, or a Block when nobody is there. It is how
+	// a host learns of the bound.
+	AtBound bool
 	// Held is set on a Defer for a call the policy allowed but holds
 	// because another call of its batch asks, and on the verdict that
 	// releases or refuses it once the ask is answered.
@@ -99,8 +109,8 @@ type Verdict struct {
 	// Grant says what a grant or a revocation did, so a reader of the
 	// record rebuilds the grants in force from it without parsing
 	// Reason: [KindGrant] for [Engine.Grant], [KindGrantOver] for
-	// [Engine.GrantOver], [KindActivate] for an [Engine.GrantSet]
-	// activation, [KindGrantSet] for a rule it granted or refused, [KindRevoke] for [Engine.Revoke],
+	// [Engine.GrantOver], [KindApproveOnce] for [Engine.ApproveOnce],
+	// [KindActivate] for an [Engine.GrantSet] activation, [KindGrantSet] for a rule it granted or refused, [KindRevoke] for [Engine.Revoke],
 	// [KindRevokeScope] for [Engine.RevokeScope] and [KindReplace] for
 	// [Engine.SetPolicy]. It is empty for every other verdict.
 	Grant GrantKind
@@ -112,7 +122,8 @@ type Verdict struct {
 	// names its own source.
 	Source string
 	// Scope is the grant scope a grant set was activated or refused
-	// under, or a revocation removed under, see [ContextWithGrantScope].
+	// under, a revocation removed under or one call was approved under,
+	// see [ContextWithGrantScope].
 	// It is empty for the unscoped scope, and on a grant and a grant
 	// over, which change the policy and so no scope limits.
 	Scope string
@@ -152,6 +163,9 @@ const (
 	// KindGrantOver is an "always allow" [Engine.GrantOver] added over
 	// the verdict that deferred a call.
 	KindGrantOver GrantKind = "grant_over"
+	// KindApproveOnce is one call [Engine.ApproveOnce] approved, named
+	// by [Verdict.CallID]. It adds no rule.
+	KindApproveOnce GrantKind = "approve_once"
 	// KindGrantSet is a rule [Engine.GrantSet] granted or refused.
 	KindGrantSet GrantKind = "grant_set"
 	// KindActivate is a set [Engine.GrantSet] activated, as a whole:
@@ -461,6 +475,11 @@ func WithConstraints(fns ...func(context.Context, agentturn.ToolCallInfo) ([]Sub
 // decision as a [WithHooks] hook's does, and it is called for a sibling
 // as one is. Each WithAnsweringHooks adds its hooks after those already
 // given; a nil hook adds nothing.
+//
+// An answering hook is a rule: [Engine.Would] runs it, and its answers
+// are not counted. A judge that may refuse, that costs a model call or
+// that may fail is a [WithReviewer] reviewer, asked after these about
+// the asks they leave.
 func WithAnsweringHooks(fns ...func(context.Context, agentturn.ToolCallInfo) (*agentturn.ToolDecision, error)) Option {
 	return func(e *Engine) {
 		for _, fn := range fns {
@@ -498,6 +517,10 @@ type Engine struct {
 	neverStarted func(context.Context, string, string) bool
 	// askInRun is [WithAskInRun], set at Build and never written after.
 	askInRun bool
+	// reviewer and attended are [WithReviewer]'s, set at Build and never
+	// written after.
+	reviewer Reviewer
+	attended func(context.Context) bool
 
 	mu     sync.Mutex
 	policy Policy
@@ -537,10 +560,20 @@ type Engine struct {
 	// reviewer what the hook saw and Release can answer the held ones.
 	// One engine serves as many runs as a product has agents: a
 	// decision in one run never touches another's. A run's calls are
-	// forgotten as they are answered, and [Engine.Forget] drops what a
-	// run that ended another way left behind.
+	// forgotten as they are answered, [Engine.Forget] drops what a run
+	// that ended another way left behind, and beyond [keptRuns] runs the
+	// one that has waited longest is dropped, so runs answered without
+	// the engine, a served agent's say, do not grow it.
 	deferred map[string]map[string]deferredCall
-	reviews  reviewLog
+	// stamp orders what is kept by run, for dropping the oldest.
+	stamp uint64
+	// reviews is the denial bound's count and once the calls approved
+	// for one use, each by conversation, its grant scope.
+	reviews map[string]*reviewLog
+	once    map[string][]*openresponses.FunctionCall
+	// settled is how the deferred calls of each run's current turn were
+	// settled in the run, by run.
+	settled map[string]*settledTurn
 	// answering is what [Engine.Answers] decided about each pending call
 	// of a run, by run and then by call, until [Engine.Resumed] reports
 	// it or [Engine.Forget] drops the run.
@@ -560,6 +593,10 @@ type deferredCall struct {
 	// released.
 	allowed string
 	args    json.RawMessage
+	// scope is the grant scope the call was decided under, and at when it
+	// was remembered, by the engine's stamp.
+	scope string
+	at    uint64
 }
 
 // Who a decision names as its decider, in the session format's words.
@@ -593,6 +630,9 @@ func Build(p Policy, matchers map[string]ToolMatcher, opts ...Option) (*Engine, 
 		confine:  agenttool.ConfinedBy,
 		deferred: make(map[string]map[string]deferredCall),
 		withheld: make(map[grantKey][]Rule),
+		reviews:  make(map[string]*reviewLog),
+		once:     make(map[string][]*openresponses.FunctionCall),
+		settled:  make(map[string]*settledTurn),
 	}
 	e.reportedCond.L = &e.mu
 	for _, opt := range opts {
@@ -995,17 +1035,19 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 	// call (unread) and is not kept.
 	out, failed, unread := agentturn.ToolDecision{}, false, false
 	if r, ok := e.siblingReading(info, a); ok {
-		out, failed = r.out, r.failed
-		v.Action, v.Rule, v.Reason, v.Subject, v.Confined, v.By = r.verdict.Action, r.verdict.Rule, r.verdict.Reason, r.verdict.Subject, r.verdict.Confined, r.verdict.By
+		out, failed, v = r.out, r.failed, r.verdict
 	} else {
-		var err error
-		out, failed, err = e.evaluate(ctx, a, info, &v)
+		var (
+			open bool
+			err  error
+		)
+		out, failed, open, err = e.evaluate(ctx, a, info, &v)
 		if err != nil {
 			return nil, err
 		}
-		unread = failed && ctx.Err() != nil
+		unread = failed && ctx.Err() != nil || !e.settle(ctx, info, &v, &out, open)
 	}
-	d := deferredCall{info: info, args: out.Args}
+	d := deferredCall{info: info, args: out.Args, scope: GrantScopeFromContext(ctx)}
 	if out.Args != nil {
 		// The verdict is about the rewrite, so a reviewer is shown it.
 		d.info.Args = out.Args
@@ -1017,6 +1059,9 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 	held := e.batchAsks(ctx, a, info, v.Action, unread, mine)
 	if e.askInRun && info.Parent == "" {
 		if decided, ok := e.askedInRun(ctx, a, info, &v, out, held); ok {
+			if v.AtBound && v.By == ByHuman {
+				e.ResetReviews(ctx)
+			}
 			e.waitReported(ctx, a.queued)
 			e.observe(ctx, v)
 			return decided, nil
@@ -1054,6 +1099,14 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 // are for a sibling, so a hook must decide a call the same way however
 // often it is asked; a hook's error is returned as Decide returns it.
 //
+// It is a preview: it asks no [WithReviewer] reviewer, counts nothing
+// toward the [DenialBound] and neither uses nor reads an
+// [Engine.ApproveOnce] approval, so a call either would settle is
+// reported as the Defer it settles. It decides no call: a host that runs
+// a call on Would's word has it neither reviewed nor recorded. A made
+// agent's calls are Decide's too, under a grant scope of its own and,
+// for what its maker was granted, [ContextWithInheritedScope].
+//
 // The verdict is the one Decide would report before the hold, down to
 // its rule, reason, subject and confinement; its Held is never set.
 // What the hooks add to a decision besides its action, a rewrite of
@@ -1078,7 +1131,7 @@ func (e *Engine) Would(ctx context.Context, info agentturn.ToolCallInfo) (Verdic
 // the hooks folded in. v carries the call's identity in and the
 // verdict out.
 func (e *Engine) judge(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict) (agentturn.ToolDecision, error) {
-	out, _, err := e.evaluate(ctx, a, info, v)
+	out, _, _, err := e.evaluate(ctx, a, info, v)
 	return out, err
 }
 
@@ -1086,25 +1139,26 @@ func (e *Engine) judge(ctx context.Context, a active, info agentturn.ToolCallInf
 // because the call's subjects, or those of a hook's rewrite, could not
 // be evaluated: its splitter failed, perhaps only for the moment, as
 // when the decision's context is done or a remote executor did not
-// answer.
-func (e *Engine) evaluate(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict) (agentturn.ToolDecision, bool, error) {
+// answer. open reports a verdict that stands at the policy's own ask,
+// which a reviewer may settle ([Engine.settle]).
+func (e *Engine) evaluate(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict) (out agentturn.ToolDecision, failed, open bool, err error) {
 	name := ""
 	if info.Call != nil {
 		name = info.Call.Name
 	}
 	d := e.decide(ctx, a, info, e.confinement(ctx, info.Tool, info.Args), true)
 	v.Action, v.Rule, v.Reason, v.Subject, v.Confined = d.act, d.rule, d.reason, d.subject, d.c.by
-	failed, rewrite := d.failed, d.rewrite
+	rewrite := d.rewrite
 	if rewrite != nil {
 		// The claim's rewrite is what the call runs with: the hooks are
 		// handed it, as they are a hook's rewrite.
 		info.Args = rewrite
 	}
-	out, rewriteFailed, err := e.foldHooks(ctx, a, name, info, v, d.pinned)
+	out, failed, open, err = e.foldHooks(ctx, a, name, info, v, d.pinned)
 	if out.Args == nil {
 		out.Args = rewrite
 	}
-	return out, failed || rewriteFailed, err
+	return out, failed || d.failed, open, err
 }
 
 // foldHooks folds the hooks' decisions into v, the policy's, as
@@ -1116,8 +1170,9 @@ func (e *Engine) evaluate(ctx context.Context, a active, info agentturn.ToolCall
 // describes the arguments the call runs with. failed reports that the
 // verdict is the block of a rewrite whose subjects could not be
 // evaluated. pinned is the policy's word that its defer is not its own
-// to answer (see [decided]), which no answering hook lifts.
-func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agentturn.ToolCallInfo, v *Verdict, pinned bool) (out agentturn.ToolDecision, failed bool, err error) {
+// to answer (see [decided]), which no answering hook lifts. open
+// reports a defer that is, and that no answering hook lifted.
+func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agentturn.ToolCallInfo, v *Verdict, pinned bool) (out agentturn.ToolDecision, failed, open bool, err error) {
 	// policy is whether the verdict is still the policy's; asked whether
 	// an ordinary hook deferred the call, which no answering hook lifts;
 	// added the reasons hooks added to an equal defer, kept across a
@@ -1130,7 +1185,7 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 		}
 		d, err := fn(ctx, info)
 		if err != nil {
-			return agentturn.ToolDecision{}, false, err
+			return agentturn.ToolDecision{}, false, false, err
 		}
 		if d == nil {
 			continue
@@ -1179,11 +1234,12 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			v.Confined = c.by
 		}
 	}
-	if v.Action == agentturn.Defer && policy && !asked && !pinned {
+	open = v.Action == agentturn.Defer && policy && !asked && !pinned
+	if open {
 		for _, fn := range e.answerers {
 			d, err := fn(ctx, info)
 			if err != nil {
-				return agentturn.ToolDecision{}, false, err
+				return agentturn.ToolDecision{}, false, false, err
 			}
 			if d == nil || d.Action != agentturn.Allow {
 				continue
@@ -1195,10 +1251,11 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			if out.Note == "" {
 				out.Note = d.Note
 			}
+			open = false
 			break
 		}
 	}
-	return out, failed, nil
+	return out, failed, open, nil
 }
 
 // addReason continues v's reason with a hook's, after "; ", when it
@@ -1311,6 +1368,11 @@ type batchCache struct {
 // decided again in its batch after the batch was decided reads it as
 // before, without the readings of every run that ended outliving it.
 const keptBatches = 256
+
+// keptRuns is how many runs the engine keeps deferred calls for, and
+// settled ones. A call it no longer keeps is answered from what the
+// loop's PendingCall says of it, as after a restart.
+const keptRuns = 256
 
 // reading is what the engine made of one call of a batch, policy and
 // hooks folded: the verdict, the decision's note, Terminate and
@@ -1532,8 +1594,9 @@ func (e *Engine) batchDecided(key string, self, n int) {
 // or a rewrite's split having failed: it is the block the call's own
 // decision makes, which nobody is asked about. ok is false for a
 // sibling that could not be read, a hook having failed or its
-// evaluation having failed while ctx was done, which says nothing
-// about the call; it is not kept, since the failure may pass.
+// evaluation, or its review, having failed while ctx was done, which
+// says nothing about the call; it is not kept, since the failure may
+// pass.
 func (e *Engine) readSibling(ctx context.Context, a active, info agentturn.ToolCallInfo, key string, i int) (r reading, ok bool) {
 	e.mu.Lock()
 	if b := e.batches[key]; b != nil {
@@ -1546,8 +1609,8 @@ func (e *Engine) readSibling(ctx context.Context, a active, info agentturn.ToolC
 	c := info.Batch[i]
 	sib := agentturn.ToolCallInfo{RunID: info.RunID, Turn: info.Turn, Call: c, Tool: e.sibling(ctx, c.Name), Args: callArgs(c), Batch: info.Batch, Index: i}
 	v := Verdict{RunID: info.RunID, Turn: info.Turn, CallID: c.CallID, Tool: c.Name, By: ByPolicy}
-	out, failed, err := e.evaluate(ctx, a, sib, &v)
-	if err != nil || failed && ctx.Err() != nil {
+	out, failed, open, err := e.evaluate(ctx, a, sib, &v)
+	if err != nil || failed && ctx.Err() != nil || !e.settle(ctx, sib, &v, &out, open) {
 		return reading{}, false
 	}
 	r = reading{tool: sib.Tool, args: sib.Args, failed: failed, out: out, verdict: v}
@@ -1796,7 +1859,7 @@ func (e *Engine) fold(a active, name string, c confinement, subjects []Subject) 
 		if !ok {
 			continue
 		}
-		if act == agentturn.Defer && (s.Constrain || r != nil && r.Source.Rank > 0) {
+		if act == agentturn.Defer && (s.Constrain || e.outranks(a, tool, s.Args, sc.ok)) {
 			pinned = true
 		}
 		if at < 0 || restrictiveness(act) > restrictiveness(action) {
@@ -1927,6 +1990,20 @@ func (e *Engine) matchAsk(a active, tool string, args json.RawMessage, confined 
 		return rule, false, true
 	}
 	return r, skipped, false
+}
+
+// outranks reports whether an ask rule of a source that outranks the
+// host's own, whose rank is 0, asks about the subject, whether or not it
+// is the first to and so the one the verdict names: a grant set's rules
+// come after the policy's.
+func (e *Engine) outranks(a active, tool string, args json.RawMessage, confined bool) bool {
+	return slices.ContainsFunc(a.policy.Ask, func(r Rule) bool {
+		if r.Source.Rank <= 0 || confined && r.Bare() || !e.fires(a.policy.Ask, r, tool, args, false) {
+			return false
+		}
+		_, shadowed := e.shadowedBy(a, r, tool, args)
+		return !shadowed
+	})
 }
 
 // confinedReason is the reason a confined call was allowed.

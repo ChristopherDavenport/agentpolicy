@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/ChristopherDavenport/agentturn"
 )
@@ -41,7 +42,9 @@ type grantScopeKey struct{}
 // run from a tool call runs under a context derived from the hook's,
 // so it inherits its parent's scope and the parent's grants decide its
 // calls; a host that wants a sub-agent kept out of what its parent
-// opened gives the child's context a scope of its own. A kit that
+// opened gives the child's context a scope of its own, and one that
+// wants it to have that and keep its own grants to itself adds
+// [ContextWithInheritedScope]. A kit that
 // scopes skill grants to a conversation by other means puts the
 // conversation's key here instead, and the engine keeps the scope.
 func ContextWithGrantScope(ctx context.Context, scope string) context.Context {
@@ -56,6 +59,35 @@ func GrantScopeFromContext(ctx context.Context) string {
 	}
 	scope, _ := ctx.Value(grantScopeKey{}).(string)
 	return scope
+}
+
+// inheritedScopesKey is the context key of the inherited grant scopes.
+type inheritedScopesKey struct{}
+
+// ContextWithInheritedScope returns ctx under which the calls of a made
+// agent are also decided by the rule sets of scope, another
+// conversation's: what the person granted the agent that made it, say.
+// ctx keeps its own grant scope, so what the made agent is granted, its
+// [DenialBound] count and its [Engine.ApproveOnce] approvals stay its
+// own. Each call adds a scope, and a derived context carries them, so an
+// agent made further down inherits them too.
+//
+// What is inherited is less than what was granted: an inherited set's
+// allow rules answer only the default, a call no rule names. They shadow
+// no ask rule, as a set's own allow rules do under its scope. Its deny
+// and ask rules apply in full. [Engine.GrantsFor] lists inherited sets
+// last, and an empty scope adds nothing, since the unscoped sets decide
+// every call already.
+func ContextWithInheritedScope(ctx context.Context, scope string) context.Context {
+	if scope == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, inheritedScopesKey{}, append(slices.Clip(inheritedScopes(ctx)), scope))
+}
+
+func inheritedScopes(ctx context.Context) []string {
+	scopes, _ := ctx.Value(inheritedScopesKey{}).([]string)
+	return scopes
 }
 
 // grantKey is what a rule set is keyed by: the scope it was activated
@@ -277,7 +309,8 @@ func (e *Engine) Revoke(ctx context.Context, source string) int {
 // conversation ends, as it calls [Engine.Forget] for a run that ended
 // another way, so nothing a conversation opened outlives it. Under a
 // context with no scope it removes every unscoped set, and no scoped
-// one. The revocation is journaled as a Verdict, Block with "revoked
+// one. The scope's unused [Engine.ApproveOnce] approvals and its
+// [DenialBound] count end with it. The revocation is journaled as a Verdict, Block with "revoked
 // the rules granted under S", S the scope, or "revoked the rules
 // granted without a scope" for the unscoped one, when it removed a
 // rule, with Grant [KindRevokeScope], Scope the scope and no Source.
@@ -287,6 +320,10 @@ func (e *Engine) RevokeScope(ctx context.Context) int {
 	if scope != "" {
 		reason = "revoked the rules granted under " + scope
 	}
+	e.mu.Lock()
+	delete(e.once, scope)
+	delete(e.reviews, scope)
+	e.mu.Unlock()
 	return e.revoke(ctx, func(g grant) bool { return g.scope == scope },
 		Verdict{Action: agentturn.Block, Reason: reason, By: ByPolicy, Grant: KindRevokeScope, Scope: scope})
 }
@@ -340,10 +377,12 @@ func (e *Engine) Grants() []RuleSet {
 
 // GrantsFor returns the rule sets a decision under ctx consults, in
 // the order they are consulted: the unscoped sets, then the sets of
-// the grant scope ctx carries, each in activation order. Under a
+// the grant scope ctx carries, then those of the scopes it inherits
+// ([ContextWithInheritedScope]), each in activation order. Under a
 // context with no scope they are the unscoped sets alone.
 func (e *Engine) GrantsFor(ctx context.Context) []RuleSet {
-	return cloneSets(e.active(ctx).grants)
+	a := e.active(ctx)
+	return append(cloneSets(a.grants), cloneSets(a.inherited)...)
 }
 
 // ordered returns the grants in the order Grants reports them,
@@ -385,9 +424,12 @@ func cloneSets(sets []RuleSet) []RuleSet {
 type active struct {
 	policy Policy
 	grants []RuleSet
-	// scope is the grant scope the snapshot was taken for, and gen is
-	// the engine's count of rule changes when it was taken; the batch
-	// cache is keyed on both.
+	// inherited are the sets of the scopes the decision inherits, whose
+	// rules are in the lists and shadow nothing.
+	inherited []RuleSet
+	// scope is the grant scope the snapshot was taken for, with those it
+	// inherits, and gen is the engine's count of rule changes when it was
+	// taken; the batch cache is keyed on both.
 	scope string
 	gen   uint64
 	// queued is the engine's count of rule-change verdicts queued when
@@ -401,16 +443,16 @@ type active struct {
 
 // active snapshots the rules of the moment for a decision under ctx.
 func (e *Engine) active(ctx context.Context) active {
-	return e.activeScope(GrantScopeFromContext(ctx))
+	return e.activeScope(GrantScopeFromContext(ctx), inheritedScopes(ctx)...)
 }
 
 // activeScope snapshots the rules of the moment for a decision under
-// scope: the policy, then the unscoped sets, then the scope's sets, in
-// activation order.
-func (e *Engine) activeScope(scope string) active {
+// scope: the policy, then the unscoped sets, then the scope's sets, then
+// those of the inherited scopes, in activation order.
+func (e *Engine) activeScope(scope string, inherited ...string) active {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	a := active{policy: e.policy, scope: scope, gen: e.gen, queued: e.queued}
+	a := active{policy: e.policy, scope: strings.Join(append([]string{scope}, inherited...), "\x00"), gen: e.gen, queued: e.queued}
 	if len(e.grants) == 0 {
 		return a
 	}
@@ -426,7 +468,12 @@ func (e *Engine) activeScope(scope string) active {
 			}
 		}
 	}
-	for _, g := range a.grants {
+	for _, g := range e.grants {
+		if g.scope != scope && slices.Contains(inherited, g.scope) {
+			a.inherited = append(a.inherited, g.set)
+		}
+	}
+	for _, g := range slices.Concat(a.grants, a.inherited) {
 		a.policy.Deny = concat(a.policy.Deny, g.Deny)
 		a.policy.Ask = concat(a.policy.Ask, g.Ask)
 		a.policy.Allow = concat(a.policy.Allow, g.Allow)

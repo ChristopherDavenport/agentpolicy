@@ -5,6 +5,61 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `WithReviewer(r, attended)`, a reviewer inside the run. The
+  policy's own asks go to `r` when `Decide` reaches them: an approval
+  runs the call, a refusal blocks it, `Denied by reviewer: <reason>. Do
+  not pursue the same outcome through a workaround, indirect execution
+  or policy circumvention.`, and the run goes on. A failure, a timeout,
+  an approval of other arguments and the new outcome `LeftToPerson`
+  leave the call to the person: deferred, with the policy's reason and,
+  after `; `, `reviewer failed: <error>`, `reviewer timed out`, `the
+  reviewer approved other arguments` or `left to a person by reviewer:
+  <reason>`. When `attended` says nobody is there, such a call is
+  refused: `The call needs a person's approval and nobody is there to
+  give it; it did not run. Do not pursue ...`. A call is judged once for
+  its turn, and never one a rule denies, a hook or a constraint asks
+  about, or an ask rule ranked above 0 asks about. `Would` never asks
+  the reviewer. RFC 0001 draft 0.6, A reviewer in the run.
+- Added: `Engine.ApproveOnce(ctx, call)`, a person's approval of one
+  exact call for one use, read after every deny, under the grant scope
+  of `ctx`. Its use is a verdict by `human`, `approved once by a person,
+  for call <id>`, and the approval one of the new kind `KindApproveOnce`
+  (`approve_once`).
+- Added: `LeftToPerson` from the reviewer given to `Engine.Answers`: the
+  call gets no answer, and `Answers` returns the others with
+  `ErrUnanswered`.
+- Added: `Review.JudgedBy` and `Verdict.JudgedBy`, recorded as
+  `judged_by`, where the host says the judgement can be read; and
+  `Verdict.AtBound`, recorded as `at_bound`, on a call the denial bound
+  kept the reviewer from settling.
+- Added: `ContextWithInheritedScope(ctx, scope)`: a made agent's calls,
+  decided under a grant scope of its own, are also decided by what its
+  maker was granted. An inherited set's allow rules answer the default
+  and shadow no ask rule; its deny and ask rules apply. With it a host
+  decides a made agent's calls with `Decide`, and needs neither `Would`
+  nor hooks and records of its own. `GrantsFor` lists inherited sets
+  last.
+- Changed, breaking: the denial bound is counted for each conversation,
+  the grant scope its calls are decided under, and
+  `Engine.ResetReviews(ctx)` takes the context that names it. A host
+  that sets no scope has one count, as before. In the run, the call
+  whose refusal reaches the bound goes to the person, and the asks after
+  it do so unjudged, until a person answers one or `ResetReviews`; with
+  nobody there it is refused, `The reviewer denial bound was reached and
+  nobody is there to approve the call; it did not run. Do not pursue
+  ...`, and the refusal ends the run. `RevokeScope` drops the scope's
+  count and unused approvals.
+- Changed: the engine keeps deferred calls for at most 256 runs and
+  drops the oldest beyond that, so runs whose calls are answered without
+  it, a served agent's, no longer grow it. A dropped call is answered
+  from what the loop's `PendingCall` carries, as after a restart.
+- Fixed: an ask rule ranked above 0 that asks about a call after the
+  host's own rule does, as a grant set's or one in a policy not built by
+  `Merge` can, now keeps an answering hook from lifting the ask. Only
+  the first ask rule to match was read.
+
 ## v0.0.22 - 2026-12-06
 
 - Changed: a call whose subjects, or a hook's rewrite's, could not be

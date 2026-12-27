@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 
@@ -42,12 +43,15 @@ func (e *Engine) Deferred(runID, callID string) (Verdict, bool) {
 // answered, an abandoned conversation or a sub-agent that was
 // cancelled, so the engine does not hold them for the life of the
 // process. [Engine.Resumed] forgets the calls a resumed run took, so a
-// run answered and resumed needs no Forget.
+// run answered and resumed needs no Forget. A run answered without the
+// engine, one a served agent's caller answers say, needs none either:
+// the engine keeps the calls of the last 256 runs that deferred one.
 func (e *Engine) Forget(runID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.deferred, runID)
 	delete(e.answering, runID)
+	delete(e.settled, runID)
 	e.dropAsked(runID)
 	e.dropBatches(runID)
 }
@@ -73,7 +77,30 @@ func (e *Engine) remember(runID, callID string, d deferredCall) {
 		calls = make(map[string]deferredCall)
 		e.deferred[runID] = calls
 	}
+	e.stamp++
+	d.at = e.stamp
 	calls[callID] = d
+	dropOldest(e.deferred, func(calls map[string]deferredCall) (at uint64) {
+		for _, d := range calls {
+			at = max(at, d.at)
+		}
+		return at
+	})
+}
+
+// dropOldest drops the run of m with the lowest stamp when it holds more
+// than [keptRuns].
+func dropOldest[T any](m map[string]T, stamp func(T) uint64) {
+	if len(m) <= keptRuns {
+		return
+	}
+	run, low := "", uint64(math.MaxUint64)
+	for id, kept := range m {
+		if at := stamp(kept); at < low {
+			run, low = id, at
+		}
+	}
+	delete(m, run)
 }
 
 // answered forgets one call of a run, and the run when it was its
@@ -262,7 +289,8 @@ func about(end *agentturn.RunEnd, callID string) string {
 // engine built, one naming the policy as its decider, for a call the
 // engine or the call's decision says was held; an answer the front
 // gave a held call itself reports nothing, since the front's own
-// decision is its record.
+// decision is its record. A person's answer to a call the [DenialBound]
+// sent them ([Verdict.AtBound]) starts the conversation's count again.
 //
 // A call next still lists as pending did not run: a Resume whose run
 // failed before it took the answers returns an end with the calls
@@ -296,6 +324,8 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		reviewed []bool
 		settled  []string
 	)
+	conv := e.conversation(ctx, end.RunID)
+	atBound := false
 	seen := make(map[string]bool, len(answers))
 	for _, a := range answers {
 		p, ok := pending[a.CallID]
@@ -304,10 +334,14 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		}
 		seen[a.CallID] = true
 		settled = append(settled, a.CallID)
+		d, held := e.heldCall(end.RunID, p)
+		// A person who answers the call the bound sent them starts the
+		// count again.
+		atBound = atBound || d.verdict.AtBound && a.By != ByPolicy && a.By != ByAgent
 		if r, ok := e.takeAnswered(end.RunID, a.CallID); ok {
 			// The verdict is the answer Answers gave; resumed with
 			// another, the front decided, and its decision is its record.
-			if sameAnswer(r.answer, a) {
+			if !r.left && sameAnswer(r.answer, a) {
 				report = append(report, r.verdict)
 				if r.reviewed {
 					reviewed = append(reviewed, r.verdict.Action == agentturn.Allow)
@@ -315,11 +349,7 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 			}
 			continue
 		}
-		if a.By != ByPolicy {
-			continue
-		}
-		d, held := e.heldCall(end.RunID, p)
-		if !held {
+		if a.By != ByPolicy || !held {
 			continue
 		}
 		v := Verdict{RunID: end.RunID, Turn: d.info.Turn, CallID: a.CallID, Tool: p.Call.Name, Action: agentturn.Allow, Held: true, By: ByPolicy, Subject: d.verdict.Subject, Confined: d.verdict.Confined, Reason: a.Reason}
@@ -347,12 +377,16 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		// decided about them moves with them.
 		e.moveCalls(end.RunID, next.RunID, still)
 	}
+	delete(e.settled, end.RunID)
 	e.dropAsked(end.RunID)
 	e.dropBatches(end.RunID)
-	e.mu.Unlock()
 	for _, approved := range reviewed {
-		e.note(approved)
+		e.logOf(conv).add(e.bound, approved)
 	}
+	if atBound {
+		delete(e.reviews, conv)
+	}
+	e.mu.Unlock()
 	for _, v := range report {
 		e.observe(ctx, v)
 	}
