@@ -96,6 +96,8 @@ type Verdict struct {
 	// grant's among them. It is not on the record, as Hooked is not, so the
 	// release of a held call after a restart has none. Nil on an Allow
 	// therefore never says that a rule covers the call.
+	// The engine keeps the slice and gives it to every observer: it is to be
+	// read and not written to.
 	AllowedBy []Allowed
 	// Reason is the stable text behind the action, the same text the
 	// model reads when the action blocks a call.
