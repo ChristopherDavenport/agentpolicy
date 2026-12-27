@@ -690,8 +690,10 @@ approval is gone. It lifts any defer, a hook's and an outranking
 source's included, since the person those ask for gave it, and it lifts
 no block. It is not a grant: it adds no rule, and a call allowed without
 it does not use it. It is used by the first reading of the call, a
-sibling's included, and a later reading of that call in its turn is the
-same use. The approval is a verdict: allow, by `human`, the reason
+sibling's included, and a later reading of that same call is the same
+use, as when it was cut off before it ran and is decided again on resume.
+An unused approval does not expire: it ends when its scope is revoked.
+The approval is a verdict: allow, by `human`, the reason
 `approved once by a person`, the kind `approve_once`, and the call ID,
 tool and scope it was given for. Approving a call that is already
 approved and not yet used changes nothing.
@@ -714,12 +716,15 @@ It sees the arguments the call would run with. Its answer becomes:
 | failed | defer | the policy's, `; reviewer failed: E` | `policy` |
 | approved with other arguments | defer | the policy's, `; the reviewer approved other arguments` | `policy` |
 
-A failure is never an allow. An allowed or blocked call has no rule.
+A failure, a reviewer that crashes included, is never an allow. A
+reviewer that names itself anything but `policy`, `agent` or `human` is
+`agent`. An allowed or blocked call has no rule.
 The answer is the call's reading wherever its batch reads it, so a call
 the reviewer approves or refuses holds nothing.
 
-A call MUST be judged once: the answer is kept for the run's turn, by
-the call and the arguments it was judged with, across a change of rules
+A call MUST be judged once: the answer is kept with the call and the
+arguments it was judged with, also for when the loop puts a call that was
+cut off before it ran to the hook again, across a change of rules
 too, though the rules of the moment come first: a call they now deny,
 or that is now the person's to answer, is decided so. An answer cut off
 by the end of the decision's context is not kept or counted.
@@ -733,7 +738,14 @@ the reviewer denial bound was reached`. Every call after it that the
 reviewer would be asked about is deferred without asking it, with the
 last clause alone. Their verdicts are marked at the bound. A person's
 answer to such a call, given in the run or at its end, starts the count
-again, as the host's reset does.
+again, as the host's reset does. Only an answer by `human` is a
+person's: one that names nobody is not.
+
+What the reviewer left to the person is theirs when the run has ended
+too: answering without a human puts no such call to a reviewer. The
+deferral's reason says so, in the texts above, and is on the record, so
+an engine started after a restart reads the same. The count is not on
+the record and starts again.
 
 A host MAY say, for a decision, that no person is there. A call that
 would be left to one is then blocked, by `policy`: `The call needs a
@@ -1117,9 +1129,13 @@ asking the reviewer again, unless the rules have changed since or the
 host drops the kept answers to ask another reviewer. When the denial
 bound stops the turn, the held calls' reason names the bound.
 
-Every answer the engine builds names `policy` as its decider and
-carries its verdict's reason. Every release is a verdict with held
-set: allow with the rule that allowed the call and `released: `
+Every answer the engine builds names its decider and carries its
+verdict's reason. A release that approves a call names who allowed it,
+`agent` or `human` when a reviewer's or a person's word in the run did
+([Settle](#deciding-a-call)) or an answering hook names one of them, and
+`policy` otherwise; one that refuses names `policy`. Every release is a
+verdict with held set and the same decider, and where the call was
+judged when the engine still knows: allow with the rule that allowed the call and `released: `
 followed by the reason it was allowed, or block with `not released:
 the turn was stopped`. An answer the host gave a held call itself is
 the host's decision, and records no release.
@@ -1238,8 +1254,8 @@ order:
   reason. A call already answered is refused the same way.
 - Every other call goes to the reviewer.
 
-A call the reviewer leaves to the person gets no answer and is not
-counted: the host is told it has none, no held call is released, and the
+A call the reviewer leaves to the person, or that a reviewer in the run
+left to them, gets no answer and is not counted: the host is told it has none, no held call is released, and the
 host completes with a release that adds the person's answer.
 
 A reviewer's other answers become:

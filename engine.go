@@ -565,15 +565,16 @@ type Engine struct {
 	// one that has waited longest is dropped, so runs answered without
 	// the engine, a served agent's say, do not grow it.
 	deferred map[string]map[string]deferredCall
-	// stamp orders what is kept by run, for dropping the oldest.
+	// stamp orders the deferred calls, for dropping the oldest run's.
 	stamp uint64
 	// reviews is the denial bound's count and once the calls approved
 	// for one use, each by conversation, its grant scope.
 	reviews map[string]*reviewLog
 	once    map[string][]*openresponses.FunctionCall
-	// settled is how the deferred calls of each run's current turn were
-	// settled in the run, by run.
-	settled map[string]*settledTurn
+	// settled is how the calls the policy deferred were settled in the
+	// run, the last [keptSettled], in settledOrder.
+	settled      map[*openresponses.FunctionCall]settled
+	settledOrder []*openresponses.FunctionCall
 	// answering is what [Engine.Answers] decided about each pending call
 	// of a run, by run and then by call, until [Engine.Resumed] reports
 	// it or [Engine.Forget] drops the run.
@@ -632,7 +633,7 @@ func Build(p Policy, matchers map[string]ToolMatcher, opts ...Option) (*Engine, 
 		withheld: make(map[grantKey][]Rule),
 		reviews:  make(map[string]*reviewLog),
 		once:     make(map[string][]*openresponses.FunctionCall),
-		settled:  make(map[string]*settledTurn),
+		settled:  make(map[*openresponses.FunctionCall]settled),
 	}
 	e.reportedCond.L = &e.mu
 	for _, opt := range opts {
@@ -1369,9 +1370,9 @@ type batchCache struct {
 // before, without the readings of every run that ended outliving it.
 const keptBatches = 256
 
-// keptRuns is how many runs the engine keeps deferred calls for, and
-// settled ones. A call it no longer keeps is answered from what the
-// loop's PendingCall says of it, as after a restart.
+// keptRuns is how many runs the engine keeps deferred calls for. A call
+// it no longer keeps is answered from what the loop's PendingCall says of
+// it, as after a restart.
 const keptRuns = 256
 
 // reading is what the engine made of one call of a batch, policy and

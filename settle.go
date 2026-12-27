@@ -3,8 +3,9 @@ package agentpolicy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
-	"strconv"
+	"strings"
 
 	"github.com/ChristopherDavenport/agentturn"
 	"github.com/ChristopherDavenport/openresponses"
@@ -25,12 +26,17 @@ import (
 // ask rule of a source ranked above 0 asks about, which is the
 // person's own to answer. It is shown the arguments the call would run
 // with. The batch hold follows its answer: a call it approves or refuses
-// holds nothing, and one it leaves holds the rest. A nested call is reviewed as any other.
+// holds nothing, and one it leaves holds the rest. A nested call is
+// reviewed as any other. A panic in r is a failed review.
 //
-// One call is judged once. The answer is kept for the run's turn, so the
-// hold, the call's own decision and a retry of it share it; only other
-// arguments, a rewrite the first reading did not see, are judged anew.
-// [Engine.Would] never asks.
+// One call is judged once. The answer is kept with the call, so the
+// hold, its own decision and a later one of the same call share it, as
+// when the loop puts a call that was cut off before it ran to the hook
+// again on resume. Only other arguments, a rewrite the first reading did
+// not see, are judged anew. [Engine.Would] never asks.
+//
+// What r leaves to the person stays theirs when the run ends waiting:
+// [Engine.Answers] does not put it to a reviewer.
 //
 // The [DenialBound] is counted for each conversation, its grant scope.
 // The call whose refusal reaches it goes to the person instead of being
@@ -48,6 +54,10 @@ func WithReviewer(r Reviewer, attended func(context.Context) bool) Option {
 
 const (
 	approvedReason      = "approved by reviewer"
+	leftReason          = "left to a person by reviewer"
+	timedOutReason      = "reviewer timed out"
+	failedReason        = "reviewer failed: "
+	otherArgsReason     = "the reviewer approved other arguments"
 	approvedOnceReason  = "approved once by a person"
 	boundReachedReason  = "the reviewer denial bound was reached"
 	unattendedText      = "The call needs a person's approval and nobody is there to give it; it did not run. " + noWorkaroundText
@@ -63,8 +73,10 @@ const (
 // gone. It adds no rule and lifts no block: a deny holds, a hook's
 // included. A call the policy allows anyway does not use it up, nor
 // does [Engine.Would]. Approving the same call again before it is used
-// changes nothing. An unused approval ends with [Engine.RevokeScope] and
-// with the engine.
+// changes nothing. An unused approval does not expire: it lasts until it
+// is used, until [Engine.RevokeScope] ends the scope, or as long as the
+// engine. A call it allowed that was cut off before it ran is still
+// allowed when the loop puts it to the hook again: that is the same use.
 //
 // Only a person's word is to be passed here. It is journaled as a
 // Verdict of the kind [KindApproveOnce] that names call by its ID.
@@ -93,14 +105,9 @@ func (e *Engine) approvedAt(scope string, call *openresponses.FunctionCall) int 
 	})
 }
 
-// settledTurn is how the deferred calls of a run's turn were settled, by
-// the call as the model made it, and the engine's stamp when the turn's
-// first was.
-type settledTurn struct {
-	turn  int
-	at    uint64
-	calls map[string]settled
-}
+// keptSettled is how many calls the engine keeps the settling of, the
+// oldest dropped first.
+const keptSettled = 1024
 
 // settled is what became of a call the policy deferred: allowed or
 // blocked, or still deferred with why the reviewer did not settle it.
@@ -131,19 +138,14 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 		info.Args = out.Args
 	}
 	conv, c := GrantScopeFromContext(ctx), info.Call
-	key := strconv.Quote(info.Parent) + strconv.Quote(c.CallID) + strconv.Quote(c.Name) + c.Arguments
 
 	e.mu.Lock()
-	var s settled
-	known := false
-	if t := e.settled[info.RunID]; t != nil && t.turn == info.Turn {
-		s, known = t.calls[key]
-		known = known && (s.once || open && sameArgs(s.args, info.Args))
-	}
+	s, known := e.settled[c]
+	known = known && (s.once || open && sameArgs(s.args, info.Args))
 	if i := e.approvedAt(conv, c); !known && i >= 0 {
 		s, known = settled{once: true, action: agentturn.Allow, reason: approvedOnceReason + ", for call " + e.once[conv][i].CallID, by: ByHuman}, true
 		e.once[conv] = slices.Delete(e.once[conv], i, i+1)
-		e.keepSettled(info, key, s)
+		e.keepSettled(c, s)
 	}
 	atBound := e.reviews[conv] != nil && e.reviews[conv].reached(e.bound)
 	e.mu.Unlock()
@@ -156,7 +158,7 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 			return false
 		}
 		e.mu.Lock()
-		e.keepSettled(info, key, s)
+		e.keepSettled(c, s)
 		e.mu.Unlock()
 	}
 	v.JudgedBy, v.AtBound = s.judgedBy, s.atBound
@@ -172,17 +174,19 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 	return true
 }
 
-// keepSettled keeps how a call of a run's turn was settled, and drops
-// the run's earlier turn. The caller holds e.mu.
-func (e *Engine) keepSettled(info agentturn.ToolCallInfo, key string, s settled) {
-	t := e.settled[info.RunID]
-	if t == nil || t.turn != info.Turn {
-		e.stamp++
-		t = &settledTurn{turn: info.Turn, at: e.stamp, calls: make(map[string]settled)}
-		e.settled[info.RunID] = t
-		dropOldest(e.settled, func(t *settledTurn) uint64 { return t.at })
+// keepSettled keeps how a call was settled, by the call itself: the loop
+// hands the hook the one it holds, in its batch and again on resume, and
+// two calls that look alike, as a provider that numbers its calls the
+// same every turn makes them, are not one. The caller holds e.mu.
+func (e *Engine) keepSettled(c *openresponses.FunctionCall, s settled) {
+	if _, ok := e.settled[c]; !ok {
+		e.settledOrder = append(e.settledOrder, c)
 	}
-	t.calls[key] = s
+	e.settled[c] = s
+	if len(e.settledOrder) > keptSettled {
+		delete(e.settled, e.settledOrder[0])
+		e.settledOrder = e.settledOrder[1:]
+	}
 }
 
 // reviewInRun asks the reviewer about one call, unless the conversation
@@ -191,27 +195,33 @@ func (e *Engine) keepSettled(info agentturn.ToolCallInfo, key string, s settled)
 func (e *Engine) reviewInRun(ctx context.Context, conv string, info agentturn.ToolCallInfo, v Verdict, atBound bool) (settled, bool) {
 	s := settled{args: info.Args, action: agentturn.Defer, by: ByPolicy, reason: boundReachedReason, atBound: atBound}
 	if !atBound {
-		rev, err := e.reviewer.Review(ctx, info, v)
+		rev, err := reviewSafely(ctx, e.reviewer, info, v)
 		if ctx.Err() != nil {
 			return settled{}, false
 		}
 		s.judgedBy = rev.JudgedBy
+		// The loop takes no other word for a decider, on the answer that
+		// releases the call.
+		decider := by(rev)
+		if !slices.Contains([]string{ByPolicy, ByHuman}, decider) {
+			decider = ByAgent
+		}
 		switch {
 		case err != nil:
-			s.reason = "reviewer failed: " + err.Error()
+			s.reason = failedReason + err.Error()
 		case rev.Outcome == TimedOut:
-			s.reason = "reviewer timed out"
+			s.reason = timedOutReason
 		case rev.Outcome == LeftToPerson:
-			s.reason = withReason("left to a person by reviewer", rev.Reason)
+			s.reason = withReason(leftReason, rev.Reason)
 		case rev.Outcome == Approved && rev.Args != nil && !sameArgs(rev.Args, info.Args):
-			s.reason = "the reviewer approved other arguments"
+			s.reason = otherArgsReason
 		case rev.Outcome == Approved:
-			s.action, s.reason, s.by, s.note = agentturn.Allow, withReason(approvedReason, rev.Reason), by(rev), rev.Note
+			s.action, s.reason, s.by, s.note = agentturn.Allow, withReason(approvedReason, rev.Reason), decider, rev.Note
 			e.count(conv, true)
 			return s, true
 		default:
 			if !e.count(conv, false) {
-				s.action, s.reason, s.by = agentturn.Block, refusalText(rev.Reason, by(rev)), by(rev)
+				s.action, s.reason, s.by = agentturn.Block, refusalText(rev.Reason, decider), decider
 				return s, true
 			}
 			s.atBound = true
@@ -225,6 +235,25 @@ func (e *Engine) reviewInRun(ctx context.Context, conv string, info agentturn.To
 		}
 	}
 	return s, true
+}
+
+// reviewSafely asks r, a panic of its being a failure.
+func reviewSafely(ctx context.Context, r Reviewer, info agentturn.ToolCallInfo, v Verdict) (rev Review, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			rev, err = Review{}, fmt.Errorf("panic: %v", p)
+		}
+	}()
+	return r.Review(ctx, info, v)
+}
+
+// leftInRun reports whether a deferral's reason says the reviewer in the
+// run left the call to the person. The reason is what the record keeps
+// of it, so it is read the same after a restart.
+func leftInRun(reason string) bool {
+	return slices.ContainsFunc([]string{leftReason, timedOutReason, failedReason, otherArgsReason, boundReachedReason}, func(why string) bool {
+		return strings.Contains(reason, why)
+	})
 }
 
 // count counts one review in a conversation's log and reports whether

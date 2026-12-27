@@ -18,18 +18,21 @@ versions may break the API.
   reviewer approved other arguments` or `left to a person by reviewer:
   <reason>`. When `attended` says nobody is there, such a call is
   refused: `The call needs a person's approval and nobody is there to
-  give it; it did not run. Do not pursue ...`. A call is judged once for
-  its turn, and never one a rule denies, a hook or a constraint asks
+  give it; it did not run. Do not pursue ...`. A panic in the reviewer is
+  a failure. A call is judged once, a second decision of it after a cut
+  included, and never one a rule denies, a hook or a constraint asks
   about, or an ask rule ranked above 0 asks about. `Would` never asks
   the reviewer. RFC 0001 draft 0.6, A reviewer in the run.
 - Added: `Engine.ApproveOnce(ctx, call)`, a person's approval of one
   exact call for one use, read after every deny, under the grant scope
   of `ctx`. Its use is a verdict by `human`, `approved once by a person,
   for call <id>`, and the approval one of the new kind `KindApproveOnce`
-  (`approve_once`).
+  (`approve_once`). It lasts until it is used or `RevokeScope`.
 - Added: `LeftToPerson` from the reviewer given to `Engine.Answers`: the
   call gets no answer, and `Answers` returns the others with
-  `ErrUnanswered`.
+  `ErrUnanswered`. It does the same, without asking, for a call a
+  `WithReviewer` reviewer left to the person, for any cause, after a
+  restart too.
 - Added: `Review.JudgedBy` and `Verdict.JudgedBy`, recorded as
   `judged_by`, where the host says the judgement can be read; and
   `Verdict.AtBound`, recorded as `at_bound`, on a call the denial bound
@@ -46,11 +49,17 @@ versions may break the API.
   `Engine.ResetReviews(ctx)` takes the context that names it. A host
   that sets no scope has one count, as before. In the run, the call
   whose refusal reaches the bound goes to the person, and the asks after
-  it do so unjudged, until a person answers one or `ResetReviews`; with
+  it do so unjudged, until a person (`ByHuman`) answers one or
+  `ResetReviews`; with
   nobody there it is refused, `The reviewer denial bound was reached and
   nobody is there to approve the call; it did not run. Do not pursue
   ...`, and the refusal ends the run. `RevokeScope` drops the scope's
   count and unused approvals.
+- Changed: a held call that a reviewer, a one-use approval or an
+  answering hook allowed is released by whoever that names, `agent` or
+  `human`, and its release's verdict carries `judged_by`. Releases were
+  all by `policy`, which an answering hook's is no longer when it names
+  a person or a model. A call the policy's rules allowed still is.
 - Changed: the engine keeps deferred calls for at most 256 runs and
   drops the oldest beyond that, so runs whose calls are answered without
   it, a served agent's, no longer grow it. A dropped call is answered

@@ -51,7 +51,6 @@ func (e *Engine) Forget(runID string) {
 	defer e.mu.Unlock()
 	delete(e.deferred, runID)
 	delete(e.answering, runID)
-	delete(e.settled, runID)
 	e.dropAsked(runID)
 	e.dropBatches(runID)
 }
@@ -80,27 +79,20 @@ func (e *Engine) remember(runID, callID string, d deferredCall) {
 	e.stamp++
 	d.at = e.stamp
 	calls[callID] = d
-	dropOldest(e.deferred, func(calls map[string]deferredCall) (at uint64) {
-		for _, d := range calls {
-			at = max(at, d.at)
-		}
-		return at
-	})
-}
-
-// dropOldest drops the run of m with the lowest stamp when it holds more
-// than [keptRuns].
-func dropOldest[T any](m map[string]T, stamp func(T) uint64) {
-	if len(m) <= keptRuns {
+	if len(e.deferred) <= keptRuns {
 		return
 	}
-	run, low := "", uint64(math.MaxUint64)
-	for id, kept := range m {
-		if at := stamp(kept); at < low {
-			run, low = id, at
+	oldest, low := "", uint64(math.MaxUint64)
+	for run, calls := range e.deferred {
+		last := uint64(0)
+		for _, d := range calls {
+			last = max(last, d.at)
+		}
+		if last < low {
+			oldest, low = run, last
 		}
 	}
-	delete(m, run)
+	delete(e.deferred, oldest)
 }
 
 // answered forgets one call of a run, and the run when it was its
@@ -133,8 +125,11 @@ const heldPrefix = "held for approval: "
 // refusal the model reads, since the turn is over. A held call the
 // given answers already cover keeps its answer, and an answer for a
 // call that is not pending is returned after the rest.
-// Every answer the engine builds names the policy as its decider,
-// through agentturn.Answer.By, and carries the verdict's reason,
+// Every answer the engine builds names its decider through
+// agentturn.Answer.By: whoever allowed the held call, the policy, or the
+// reviewer or person whose approval in the run, or an answering hook's
+// word for one, did ([ByAgent], [ByHuman]); and the policy for a refusal.
+// It carries the verdict's reason,
 // "released: <why the policy allowed it>" or "not released: the turn
 // was stopped by the answer to <call ID> (<subject or tool>)", naming
 // the call whose answer ended the run, through agentturn.Answer.Reason,
@@ -225,7 +220,7 @@ func (e *Engine) release(_ context.Context, end *agentturn.RunEnd, stop string, 
 		// A hook's note on the call is the decision's, which the loop
 		// says itself when the approval releases the call; on the
 		// answer it would be said twice.
-		out = append(out, ans.WithBy(ByPolicy).WithReason(releasedPrefix+d.allowed))
+		out = append(out, ans.WithBy(d.decider()).WithReason(releasedPrefix+d.allowed))
 	}
 	for _, a := range answers {
 		if !placed[a.CallID] {
@@ -285,12 +280,14 @@ func about(end *agentturn.RunEnd, callID string) string {
 // decided about it through the observer: a release the answers carry,
 // with Held set, Allow or Block when the turn was stopped, and the
 // answer's reason; and the verdict [Engine.Answers] reached for it,
-// counted toward the [DenialBound] only now. A release is an answer the
-// engine built, one naming the policy as its decider, for a call the
-// engine or the call's decision says was held; an answer the front
-// gave a held call itself reports nothing, since the front's own
-// decision is its record. A person's answer to a call the [DenialBound]
-// sent them ([Verdict.AtBound]) starts the conversation's count again.
+// counted toward the [DenialBound] only now. A release is an answer for
+// a call the engine or the call's decision says was held that names the
+// policy as its decider, or that is the approval [Engine.Release] built,
+// by whoever allowed the call and with its reason; any other answer the
+// front gave a held call reports nothing, since the front's own decision
+// is its record. A person's answer, one by [ByHuman] and by no other
+// word, to a call the [DenialBound] sent them ([Verdict.AtBound]) starts
+// the conversation's count again.
 //
 // A call next still lists as pending did not run: a Resume whose run
 // failed before it took the answers returns an end with the calls
@@ -337,7 +334,7 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		d, held := e.heldCall(end.RunID, p)
 		// A person who answers the call the bound sent them starts the
 		// count again.
-		atBound = atBound || d.verdict.AtBound && a.By != ByPolicy && a.By != ByAgent
+		atBound = atBound || d.verdict.AtBound && a.By == ByHuman
 		if r, ok := e.takeAnswered(end.RunID, a.CallID); ok {
 			// The verdict is the answer Answers gave; resumed with
 			// another, the front decided, and its decision is its record.
@@ -349,10 +346,13 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 			}
 			continue
 		}
-		if a.By != ByPolicy || !held {
+		// Release's approval is by whoever allowed the call, for the reason
+		// it was; anything else by them is the front's own.
+		ours := a.By == ByPolicy || a.Output == nil && a.By == d.decider() && a.Reason == releasedPrefix+d.allowed
+		if !held || !ours {
 			continue
 		}
-		v := Verdict{RunID: end.RunID, Turn: d.info.Turn, CallID: a.CallID, Tool: p.Call.Name, Action: agentturn.Allow, Held: true, By: ByPolicy, Subject: d.verdict.Subject, Confined: d.verdict.Confined, Reason: a.Reason}
+		v := Verdict{RunID: end.RunID, Turn: d.info.Turn, CallID: a.CallID, Tool: p.Call.Name, Action: agentturn.Allow, Held: true, By: a.By, JudgedBy: d.verdict.JudgedBy, Subject: d.verdict.Subject, Confined: d.verdict.Confined, Reason: a.Reason}
 		if a.Output != nil {
 			v.Action = agentturn.Block
 			if v.Reason == "" {
@@ -377,7 +377,6 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		// decided about them moves with them.
 		e.moveCalls(end.RunID, next.RunID, still)
 	}
-	delete(e.settled, end.RunID)
 	e.dropAsked(end.RunID)
 	e.dropBatches(end.RunID)
 	for _, approved := range reviewed {
@@ -438,6 +437,16 @@ func (e *Engine) moveCalls(run, next string, calls map[string]bool) {
 	}
 }
 
+// decider is who allowed a held call, for its release: a person or a
+// model when the verdict names one, the policy otherwise. The loop takes
+// no other word, and a hook may name itself anything.
+func (d deferredCall) decider() string {
+	if d.verdict.By == ByHuman || d.verdict.By == ByAgent {
+		return d.verdict.By
+	}
+	return ByPolicy
+}
+
 // heldCall returns what is known of a pending call held for an ask:
 // what the engine remembers of it, or else what its decision carries.
 // A call the engine remembers as asked is not held, whatever a
@@ -454,10 +463,11 @@ func (e *Engine) heldCall(runID string, p agentturn.PendingCall) (deferredCall, 
 		return deferredCall{}, false
 	}
 	// What the recorded decision says, its reason and subject, is what
-	// is known of the verdict after a restart; the rule and the
-	// confinement were the engine's and are not on the record.
+	// is known of the verdict after a restart; the rule, the
+	// confinement and where it was judged were the engine's and are not on
+	// the decision.
 	return deferredCall{
-		verdict: Verdict{Held: true, Action: agentturn.Defer, Reason: dec.Reason, Subject: dec.Subject, By: ByPolicy},
+		verdict: Verdict{Held: true, Action: agentturn.Defer, Reason: dec.Reason, Subject: dec.Subject, By: dec.By},
 		allowed: strings.TrimPrefix(dec.Reason, heldPrefix),
 	}, true
 }

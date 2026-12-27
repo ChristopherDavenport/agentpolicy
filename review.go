@@ -294,9 +294,12 @@ func cleanReason(reason string) string {
 // when the engine no longer keeps the run.
 //
 // A call the reviewer leaves to the person ([LeftToPerson]) gets no
-// answer, and then no held call is released either: the answers so far
-// are returned with [ErrUnanswered], naming the call, and the front asks
-// the person and passes theirs with these to [Engine.Release].
+// answer, nor is one put to it that a [WithReviewer] reviewer left to them
+// in the run, for whatever cause, the bound included, which the
+// deferral's reason says, after a restart too. Then no held call is
+// released either: the answers so far are returned with [ErrUnanswered],
+// naming the call, and the front asks the person and passes theirs with
+// these to [Engine.Release].
 //
 // Answers completes with [Engine.Release], so a pending call it could
 // not answer is [ErrUnanswered], returned with the answers and joined
@@ -380,6 +383,10 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		} else {
 			info, v, args = e.recall(end.RunID, p)
 			if v.Held {
+				continue
+			}
+			if leftInRun(v.Reason) {
+				left = append(left, call.CallID+" ("+call.Name+")")
 				continue
 			}
 		}
@@ -740,7 +747,7 @@ func answer(call *openresponses.FunctionCall, info agentturn.ToolCallInfo, rev R
 	}
 	switch {
 	case err != nil:
-		v.Reason = "reviewer failed: " + err.Error()
+		v.Reason = failedReason + err.Error()
 		v.By = ByPolicy
 		return refuse(notRun(reviewerFailedText, mayHaveRun)), v
 	case rev.Outcome == Approved:
@@ -751,7 +758,7 @@ func answer(call *openresponses.FunctionCall, info agentturn.ToolCallInfo, rev R
 		}
 		return agentturn.Approve(call.CallID).WithNote(rev.Note).WithBy(v.By), v
 	case rev.Outcome == TimedOut:
-		v.Reason = "reviewer timed out"
+		v.Reason = timedOutReason
 		v.By = ByPolicy
 		return refuse(notRun(reviewerTimedOutText, mayHaveRun)), v
 	}

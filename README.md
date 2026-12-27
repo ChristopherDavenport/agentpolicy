@@ -416,10 +416,10 @@ hook asks about, and a deny is a deny. Each call is judged once.
 After three refusals in a row, or ten in the last fifty, calls go to the
 person, with `Verdict.AtBound` set, and with nobody there the run ends.
 The count is the conversation's, its grant scope, and starts again when
-a person answers or at `Engine.ResetReviews(ctx)`, for a new message of
-theirs. A person who looks at a blocked call and wants it run says so
+a person answers, by `ByHuman`, or at `Engine.ResetReviews(ctx)`, for a
+new message of theirs. A person who looks at a blocked call and wants it run says so
 with `Engine.ApproveOnce(ctx, call)`: the same tool with the same
-arguments is allowed once, and no rule is made.
+arguments is allowed once, whenever that is, and no rule is made.
 
 `Review.JudgedBy` names where the judgement can be read, the judge's own
 session say, and reaches the record as `judged_by`.
@@ -547,8 +547,8 @@ loop's recorder writes as the session format's `decision` entry on the
 call, Block as `reject` with the reason and Defer as `hold`, and the
 engine names itself there, so those entries read `by: policy`.
 
-The answers `Release` and `Answers` build name their decider through
-`agentturn.Answer.By`, `policy` for the engine's own and `agent` or
+The answers `Release` and `Answers` build name their decider, for a held
+call whoever allowed it, through `agentturn.Answer.By`, `policy` for the engine's own and `agent` or
 `human` for a reviewer's, as `Review.By` says, and `Verdict.By` says
 the same.
 

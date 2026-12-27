@@ -369,6 +369,9 @@ func TestAPersonsAnswerStartsTheBoundAgain(t *testing.T) {
 	}{
 		{"at the run's end", atEnd(ByHuman), true},
 		{"by a rule", atEnd(ByPolicy), false},
+		{"by a model", atEnd(ByAgent), false},
+		{"by a reviewer that names itself", atEnd("my-judge"), false},
+		{"by nobody", atEnd(""), false},
 		{"in the run", func(t *testing.T, e *Engine, info agentturn.ToolCallInfo) {
 			ctx, asked := askingCtx(agenttool.Answer{Action: agenttool.ActionDecline})
 			if d := decide(t, ContextWithGrantScope(ctx, "a"), e, info); d.By != ByHuman || *asked != 1 {
@@ -435,7 +438,7 @@ func TestApproveOnce(t *testing.T) {
 					t.Errorf("a retry = %+v", d)
 				}
 				again := tt.call
-				again.Call = &openresponses.FunctionCall{CallID: "c2", Name: tt.call.Call.Name, Arguments: tt.call.Call.Arguments}
+				again.Call = &openresponses.FunctionCall{CallID: tt.call.Call.CallID, Name: tt.call.Call.Name, Arguments: tt.call.Call.Arguments}
 				if d := decide(t, tt.ctx, e, again); d.Action != agentturn.Defer {
 					t.Errorf("a second use = %+v", d)
 				}
@@ -526,8 +529,14 @@ func TestRunsAnsweredElsewhereAreDropped(t *testing.T) {
 		info.RunID = fmt.Sprintf("run_%d", i)
 		decide(t, ctx, e, info)
 	}
-	if n := len(e.Runs()); n != keptRuns || len(e.settled) != keptRuns {
-		t.Errorf("kept %d runs and %d turns", n, len(e.settled))
+	if n := len(e.Runs()); n != keptRuns {
+		t.Errorf("kept %d runs", n)
+	}
+	for i := range keptSettled {
+		decide(t, ctx, e, bash(fmt.Sprintf("d%d", i), "bad"))
+	}
+	if len(e.settled) != keptSettled || len(e.settledOrder) != keptSettled {
+		t.Errorf("kept %d settled calls, %d in order", len(e.settled), len(e.settledOrder))
 	}
 	if _, ok := e.Deferred(fmt.Sprintf("run_%d", keptRuns+19), "c"); !ok {
 		t.Error("the newest run was dropped")
@@ -605,5 +614,273 @@ func TestLoopReviewerInTheRun(t *testing.T) {
 				t.Error("a call is remembered as waiting")
 			}
 		})
+	}
+}
+
+// pendingOf is the end of a run that waits on the deferred ones of infos.
+func pendingOf(runID string, infos []agentturn.ToolCallInfo, ds []*agentturn.ToolDecision) *agentturn.RunEnd {
+	end := &agentturn.RunEnd{RunID: runID, Reason: agentturn.ReasonInputRequired}
+	for i, d := range ds {
+		if d.Action == agentturn.Defer {
+			end.Pending = append(end.Pending, agentturn.PendingCall{Call: infos[i].Call, Reason: agentturn.PendingDeferred, Args: d.Args, Decision: d})
+		}
+	}
+	return end
+}
+
+// What the reviewer in the run left to the person is the person's at the
+// run's end too, and after a restart, when only the decision says so.
+func TestAnswersKeepsBackWhatTheRunLeftToThePerson(t *testing.T) {
+	ctx := context.Background()
+	yes := func(asked *int) Reviewer {
+		return ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+			*asked++
+			return Review{Outcome: Approved}, nil
+		})
+	}
+	tests := []struct {
+		name     string
+		commands string
+		opts     []Option
+		persons  bool
+	}{
+		{"left to a person", "unsure", []Option{WithReviewer(&judge{}, nil)}, true},
+		{"timed out", "late", []Option{WithReviewer(&judge{}, nil)}, true},
+		{"failed", "broken", []Option{WithReviewer(&judge{}, nil)}, true},
+		{"other arguments", "rewrite", []Option{WithReviewer(&judge{}, nil)}, true},
+		{"the refusal that reached the bound", "bad", []Option{WithReviewer(&judge{}, nil), WithDenialBound(DenialBound{Consecutive: 1})}, true},
+		{"an ask after the bound", "good", []Option{WithReviewer(&judge{}, nil), WithDenialBound(DenialBound{Consecutive: 1})}, true},
+		{"no reviewer in the run", "good", nil, false},
+	}
+	for _, tt := range tests {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s restart=%t", tt.name, restart), func(t *testing.T) {
+				e := buildFor(t, Policy{Default: Ask()}, tt.opts...)
+				if tt.name == "an ask after the bound" {
+					decide(t, ctx, e, bash("c0", "bad"))
+				}
+				infos := batch("run_1", tt.commands)
+				end := pendingOf("run_1", infos, decideAll(t, ctx, e, infos))
+				if len(end.Pending) != 1 {
+					t.Fatalf("pending = %+v", end.Pending)
+				}
+				if restart {
+					e = buildFor(t, Policy{Default: Ask()}, tt.opts...)
+				}
+				asked := 0
+				answers, err := e.Answers(ctx, yes(&asked), end)
+				if errors.Is(err, ErrUnanswered) != tt.persons || (asked == 0) != tt.persons || (len(answers) == 0) != tt.persons {
+					t.Errorf("answers = %+v, %v; asked %d", answers, err, asked)
+				}
+			})
+		}
+	}
+}
+
+// The record names who allowed a held call when it is released, and only
+// in a word the loop takes.
+func TestAReleaseNamesWhoAllowedTheCall(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name, command string
+		by, judgedBy  string
+	}{
+		{"a rule", "ls", ByPolicy, ""},
+		{"the reviewer", "good", ByAgent, "sess_judge"},
+		{"one approval", "make it", ByHuman, ""},
+		{"a hook that names itself", "hooked", ByPolicy, ""},
+		{"a hook that asked a person", "personal", ByHuman, ""},
+	}
+	for _, tt := range tests {
+		for _, stop := range []bool{false, true} {
+			for _, restart := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s stop=%t restart=%t", tt.name, stop, restart), func(t *testing.T) {
+					j := &journal{}
+					build := func() *Engine {
+						return buildFor(t, Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, WithObserver(j.observe), WithReviewer(&judge{}, nil),
+							WithAnsweringHooks(hookOn("hooked", agentturn.ToolDecision{Reason: "yes", By: "my-hook"}), hookOn("personal", agentturn.ToolDecision{Reason: "yes", By: ByHuman})))
+					}
+					e := build()
+					e.ApproveOnce(ctx, bash("blocked", "make it").Call)
+					infos := batch("run_1", tt.command, "unsure")
+					end := pendingOf("run_1", infos, decideAll(t, ctx, e, infos))
+					if restart {
+						e = build()
+					}
+					n := len(j.all())
+					person := agentturn.Approve("call_b").WithBy(ByHuman)
+					if stop {
+						person = agentturn.Refuse(openresponses.NewFunctionCallOutput("call_b", "no")).WithBy(ByHuman)
+					}
+					answers := released(ctx, t, e, end, person)
+					want := Verdict{RunID: "run_1", CallID: "call_a", Tool: "bash", Action: agentturn.Allow, Held: true, By: tt.by, JudgedBy: tt.judgedBy}
+					if stop {
+						want.Action, want.By = agentturn.Block, ByPolicy
+					}
+					if restart {
+						// Where it was judged is on the decision's own verdict.
+						want.JudgedBy = ""
+					}
+					if answers[0].CallID != "call_a" || answers[0].By != want.By {
+						t.Errorf("answer = %+v, want by %s", answers[0], want.By)
+					}
+					vs := j.all()[n:]
+					if len(vs) != 1 {
+						t.Fatalf("reported %+v", vs)
+					}
+					got := vs[0]
+					if !strings.HasPrefix(got.Reason, "released: ") && !stop {
+						t.Errorf("reason = %q", got.Reason)
+					}
+					got.Reason, got.Rule, got.Subject, got.Turn = "", nil, "", 0
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("verdict = %+v\nwant %+v", got, want)
+					}
+				})
+			}
+		}
+	}
+
+	// A front's own answer to a held call is no release, whoever gave it.
+	j := &journal{}
+	e := buildFor(t, Policy{Default: Ask()}, WithObserver(j.observe), WithReviewer(&judge{}, nil))
+	infos := batch("run_1", "good", "unsure")
+	end := pendingOf("run_1", infos, decideAll(t, ctx, e, infos))
+	n := len(j.all())
+	released(ctx, t, e, end, agentturn.Approve("call_a").WithBy(ByAgent).WithReason("mine"), agentturn.Approve("call_b").WithBy(ByHuman))
+	if vs := j.all()[n:]; len(vs) != 0 {
+		t.Errorf("reported %+v", vs)
+	}
+}
+
+// A reviewer that panics failed.
+func TestAReviewerThatPanicsIsAFailedReview(t *testing.T) {
+	asked := 0
+	e := buildFor(t, Policy{Default: Ask()}, WithDenialBound(DenialBound{Consecutive: 1}), WithReviewer(ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+		if asked++; asked == 1 {
+			panic("boom")
+		}
+		return Review{Outcome: Approved}, nil
+	}), nil))
+	d := decide(t, context.Background(), e, bash("c1", "x"))
+	if d.Action != agentturn.Defer || d.By != ByPolicy || !strings.HasSuffix(d.Reason, "; reviewer failed: panic: boom") {
+		t.Errorf("decision = %+v", d)
+	}
+	if d := decide(t, context.Background(), e, bash("c2", "x")); d.Action != agentturn.Allow {
+		t.Errorf("the next call = %+v; the panic was counted or left a lock", d)
+	}
+}
+
+// A reviewer that names itself is a model: the loop and the record know
+// no other word for it.
+func TestAReviewerThatNamesItselfIsTheAgent(t *testing.T) {
+	for _, outcome := range []Outcome{Approved, Refused} {
+		e := buildFor(t, Policy{Default: Ask()}, WithReviewer(ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+			return Review{Outcome: outcome, By: "my-judge"}, nil
+		}), nil))
+		if d := decide(t, context.Background(), e, bash("c1", "x")); d.By != ByAgent {
+			t.Errorf("%s: by %q", outcome, d.By)
+		}
+	}
+}
+
+// A call allowed by one approval or a review, whose run was cut before
+// it was handed to its tool, is put to the hook again on resume, and that
+// is the same use and the same judgement, however often it happens. Held
+// beside an ask first or not.
+func TestLoopACallPutToTheHookAgainIsSettledOnce(t *testing.T) {
+	for _, command := range []string{"make it", "good"} {
+		for _, beside := range []string{"good too", "unsure"} {
+			t.Run(command+" beside "+beside, func(t *testing.T) {
+				shell, r := &bashTool{}, &judge{}
+				e := buildFor(t, Policy{Default: Ask()}, WithReviewer(r, nil))
+				if command == "make it" {
+					e.ApproveOnce(context.Background(), bash("blocked", command).Call)
+				}
+				agent := agentturn.New(agentturn.Config{Model: &batchModel{}, Tools: []agenttool.Tool{shell.tool()}, BeforeToolCall: e.BeforeToolCall(), ToolExecution: agentturn.ExecSequential})
+				cuts := 2
+				var cancel context.CancelFunc
+				defer agent.Subscribe(func(_ context.Context, ev agentturn.Event) error {
+					// Cut as an allowed call starts, before any is handed over.
+					if s, ok := ev.(*agentturn.ToolStart); ok && cuts > 0 && (s.Decision == nil || s.Decision.Action == agentturn.Allow) {
+						cuts--
+						cancel()
+					}
+					return nil
+				})()
+				run := func(f func(context.Context) (*agentturn.RunEnd, error)) *agentturn.RunEnd {
+					ctx, stop := context.WithCancel(context.Background())
+					cancel = stop
+					defer stop()
+					end, _ := f(ctx)
+					if end == nil {
+						t.Fatal("no end")
+					}
+					return end
+				}
+				end := run(func(ctx context.Context) (*agentturn.RunEnd, error) {
+					return agent.Prompt(ctx, openresponses.UserText(command+"\n"+beside))
+				})
+				for range 8 {
+					if len(end.Pending) == 0 {
+						break
+					}
+					var given []agentturn.Answer
+					for _, p := range end.Pending {
+						switch {
+						case p.Reason == agentturn.PendingUndispatched:
+							given = append(given, agentturn.Approve(p.Call.CallID).WithBy(ByPolicy))
+						case p.Decision != nil && !p.Decision.Held:
+							given = append(given, agentturn.Approve(p.Call.CallID).WithBy(ByHuman))
+						}
+					}
+					answers, err := e.Release(context.Background(), end, given...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					next := run(func(ctx context.Context) (*agentturn.RunEnd, error) { return agent.Resume(ctx, answers...) })
+					e.Resumed(context.Background(), end, answers, next)
+					end = next
+				}
+				if cuts != 0 || end.Reason != agentturn.ReasonDone {
+					t.Fatalf("%d cuts left, end = %+v", cuts, end)
+				}
+				if n := len(slices.DeleteFunc(slices.Clone(shell.ran), func(c string) bool { return c != command })); n != 1 {
+					t.Errorf("ran %q", shell.ran)
+				}
+				seen := map[string]int{}
+				for _, id := range r.asked {
+					if seen[id]++; seen[id] > 1 {
+						t.Errorf("the reviewer was asked twice about %s: %v", id, r.asked)
+					}
+				}
+				if command == "make it" && slices.Contains(r.asked, "call_1") {
+					t.Errorf("the approved call was put to the reviewer: %v", r.asked)
+				}
+				// The use is over: the same call made anew is asked about.
+				again := bash("anew", "make it")
+				again.RunID, again.Turn = "run_new", 1
+				if d := decide(t, context.Background(), e, again); d.By == ByHuman {
+					t.Errorf("used again: %+v", d)
+				}
+			})
+		}
+	}
+}
+
+// A nested call of an earlier turn's tool, still at work, does not make
+// the engine forget what it settled in the run's current turn.
+func TestAnEarlierTurnsNestedCallForgetsNothing(t *testing.T) {
+	ctx, r := context.Background(), &judge{}
+	e := buildFor(t, Policy{Default: Ask()}, WithReviewer(r, nil))
+	now := bash("c1", "good")
+	now.Turn = 5
+	nested := bash("n1", "good")
+	nested.Turn, nested.Parent = 3, "c0"
+	for _, info := range []agentturn.ToolCallInfo{now, nested, now} {
+		decide(t, ctx, e, info)
+	}
+	if got := strings.Join(r.asked, " "); got != "c1 n1" {
+		t.Errorf("asked about %s", got)
 	}
 }
