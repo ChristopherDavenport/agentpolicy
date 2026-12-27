@@ -48,6 +48,12 @@ versions may break the API.
   hook of the host`, after the policy's reason and `; ` when the policy asks
   too. The reason was the policy's alone, or empty, so nothing on the record
   said that a hook had asked.
+- Added: `Verdict.Hooked`, set when a `WithHooks` hook blocked the call or
+  asked about it, alone or beside the policy, or an answering hook allowed
+  it. A front that offers a grant for an ask of no rule offers none for a
+  hook's, which no grant answers, and need not call the hook again. It is
+  on the verdict of `Decide`, `Would`, `Deferred` and a release, and not on
+  the record.
 - Added: `Review.JudgedBy` and `Verdict.JudgedBy`, recorded as
   `judged_by`, where the host says the judgement can be read; and
   `Verdict.AtBound`, recorded as `at_bound`, on a call the denial bound

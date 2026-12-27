@@ -894,6 +894,7 @@ func TestAReleaseNamesWhoAllowedTheCall(t *testing.T) {
 						// Where it was judged is on the decision's own verdict.
 						want.JudgedBy = ""
 					}
+					want.Hooked = strings.HasPrefix(tt.name, "a hook") && !stop && !restart
 					if answers[0].CallID != "call_a" || answers[0].By != want.By {
 						t.Errorf("answer = %+v, want by %s", answers[0], want.By)
 					}

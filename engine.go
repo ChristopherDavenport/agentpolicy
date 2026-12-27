@@ -61,6 +61,14 @@ type Verdict struct {
 	// confinement skipped. It is nil when the default applied and for a
 	// guard's or a reviewer's verdict.
 	Rule *Rule
+	// Hooked is set when a hook of the host's made the action or a part of
+	// it: a [WithHooks] hook that blocked the call or asked about it, in the
+	// place of the policy or, with Rule still the policy's, beside it, or a
+	// [WithAnsweringHooks] hook that allowed it. No grant answers a hook's
+	// ask, so a front offers one only for a Defer without it. A person's or a
+	// reviewer's answer clears it, as it does Rule. It is not on the record:
+	// a held call released after a restart does not say it.
+	Hooked bool
 	// Reason is the stable text behind the action, the same text the
 	// model reads when the action blocks a call.
 	Reason string
@@ -1237,6 +1245,7 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			v.Confined = c.by
 		}
 	}
+	v.Hooked = !policy || asked
 	if asked && v.Action == agentturn.Defer && (v.Reason == "" || v.Reason == own) {
 		// The reason is what the record keeps of who asked, which a restart
 		// reads ([Engine.openAgain]).
@@ -1255,7 +1264,7 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			if d == nil || d.Action != agentturn.Allow {
 				continue
 			}
-			v.Action, v.Rule, v.Reason, v.By = agentturn.Allow, nil, d.Reason, d.By
+			v.Action, v.Rule, v.Reason, v.By, v.Hooked = agentturn.Allow, nil, d.Reason, d.By, true
 			if v.By == "" {
 				v.By = ByPolicy
 			}

@@ -192,7 +192,7 @@ func (e *Engine) settle(ctx context.Context, info agentturn.ToolCallInfo, v *Ver
 		*open = false
 		return true
 	}
-	v.Action, v.Rule, v.Reason, v.By = s.action, nil, s.reason, s.by
+	v.Action, v.Rule, v.Hooked, v.Reason, v.By = s.action, nil, false, s.reason, s.by
 	if out.Note == "" {
 		out.Note = s.note
 	}

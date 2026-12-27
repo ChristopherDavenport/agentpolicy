@@ -2,9 +2,13 @@ package agentpolicy
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ChristopherDavenport/agenttool"
 	"github.com/ChristopherDavenport/agentturn"
 )
 
@@ -198,5 +202,113 @@ func TestAnsweringHooksLiftOnlyThePolicysOwnAsk(t *testing.T) {
 				t.Errorf("decision = %s %q, want %s %q", actionName(d.Action), d.Reason, actionName(tt.action), tt.reason)
 			}
 		})
+	}
+}
+
+// A verdict says that a hook made the action or a part of it, so a front
+// knows an ask that no grant answers without calling the hook again.
+func TestAVerdictSaysAHookMadeIt(t *testing.T) {
+	ctx := context.Background()
+	asks := agentturn.ToolDecision{Action: agentturn.Defer, Reason: "asks"}
+	rewrites := func(action agentturn.ToolAction, to string) Option {
+		return WithHooks(hookOn("push", agentturn.ToolDecision{Action: action, Reason: "asks", Args: json.RawMessage(`{"command":"` + to + `"}`)}))
+	}
+	pushAsks := Policy{Allow: rules(t, "bash(ls:*)"), Ask: rules(t, "bash(push:*)"), Deny: rules(t, "bash(rm:*)"), Default: Ask()}
+	tests := []struct {
+		name   string
+		policy Policy
+		opts   []Option
+		action agentturn.ToolAction
+		hooked bool
+	}{
+		{"the default", Policy{Default: Ask()}, nil, agentturn.Defer, false},
+		{"the default, a hook with nothing to say", Policy{Default: Ask()}, []Option{WithHooks(hookOn("push", agentturn.ToolDecision{}))}, agentturn.Defer, false},
+		{"a hook over an allow", Policy{Default: Allow()}, []Option{WithHooks(hookOn("push", asks))}, agentturn.Defer, true},
+		{"a hook beside the default", Policy{Default: Ask()}, []Option{WithHooks(hookOn("push", asks))}, agentturn.Defer, true},
+		{"a hook beside a rule, with no reason", pushAsks, []Option{WithHooks(hookOn("push", agentturn.ToolDecision{Action: agentturn.Defer}))}, agentturn.Defer, true},
+		{"a hook's block", pushAsks, []Option{WithHooks(hookOn("push", agentturn.ToolDecision{Action: agentturn.Block, Reason: "no"}))}, agentturn.Block, true},
+		{"a rule's block", Policy{Deny: rules(t, "bash(push:*)"), Default: Ask()}, []Option{WithHooks(hookOn("push", asks))}, agentturn.Block, false},
+		{"a hook's ask and rewrite", pushAsks, []Option{rewrites(agentturn.Defer, "push fork")}, agentturn.Defer, true},
+		{"a rewrite the policy asks about", pushAsks, []Option{rewrites(agentturn.Allow, "push fork")}, agentturn.Defer, false},
+		{"a rewrite a rule blocks", pushAsks, []Option{rewrites(agentturn.Defer, "rm -rf")}, agentturn.Block, false},
+		{"an answering hook", pushAsks, []Option{WithAnsweringHooks(hookOn("push", agentturn.ToolDecision{Reason: "yes"}))}, agentturn.Allow, true},
+		{"an answering hook that lets it be", pushAsks, []Option{WithAnsweringHooks(hookOn("push", asks))}, agentturn.Defer, false},
+		{"a reviewer", pushAsks, []Option{WithReviewer(ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+			return Review{Outcome: Approved}, nil
+		}), nil)}, agentturn.Allow, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			j := &journal{}
+			e := buildFor(t, tt.policy, append(tt.opts, WithObserver(j.observe))...)
+			info := bash("c1", "push origin")
+			info.RunID = "run_1"
+			if d := decide(t, ctx, e, info); d.Action != tt.action {
+				t.Fatalf("decision = %+v", d)
+			}
+			if v := j.all()[0]; v.Hooked != tt.hooked {
+				t.Errorf("observed %+v, want Hooked %v", v, tt.hooked)
+			}
+			if v, ok := e.Deferred("run_1", "c1"); ok != (tt.action == agentturn.Defer) || ok && v.Hooked != tt.hooked {
+				t.Errorf("Deferred = %+v, %v", v, ok)
+			}
+			if v, err := e.Would(ctx, info); err != nil || tt.name != "a reviewer" && v.Hooked != tt.hooked {
+				t.Errorf("Would = %+v, %v", v, err)
+			}
+		})
+	}
+
+	// A person who approved the call answered the hook's ask too.
+	j := &journal{}
+	e := buildFor(t, Policy{Default: Allow()}, WithHooks(hookOn("push", asks)), WithObserver(j.observe))
+	e.ApproveOnce(ctx, bash("c0", "push origin").Call)
+	decide(t, ctx, e, bash("c1", "push origin"))
+	if v := j.all()[1]; v.Action != agentturn.Allow || v.Hooked {
+		t.Errorf("approved once: %+v", v)
+	}
+
+	j = &journal{}
+	asking, _ := askingCtx(agenttool.Answer{Action: agenttool.ActionAccept})
+	decide(t, asking, buildFor(t, Policy{Default: Allow()}, WithHooks(hookOn("push", asks)), WithObserver(j.observe), WithAskInRun()), bash("c1", "push origin"))
+	if v := j.all()[0]; v.Action != agentturn.Allow || v.By != ByHuman || v.Hooked {
+		t.Errorf("answered in the run: %+v", v)
+	}
+
+	// Over the hold: a call an answering hook allowed is held and released as
+	// that, one read first as another's sibling too.
+	shell := agenttool.New("bash", "A shell", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil },
+		agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return agenttool.ReplaySafe }))
+	build := func(j *journal) *Engine {
+		return buildFor(t, pushAsks, WithObserver(j.observe), WithHooks(hookOn("watched", asks)), WithAnsweringHooks(hookOn("push", agentturn.ToolDecision{Reason: "yes"})),
+			WithTools(func(string) (agenttool.Tool, bool) { return shell, true }))
+	}
+	j = &journal{}
+	e = build(j)
+	infos := batch("run_1", "ls", "push origin", "watched")
+	for i := range infos {
+		infos[i].Tool = shell
+	}
+	end := pendingOf("run_1", infos, decideAll(t, ctx, e, infos))
+	released(ctx, t, e, end, agentturn.Approve("call_c"))
+	var got []string
+	for _, v := range j.all() {
+		got = append(got, fmt.Sprintf("%s %s held=%t hooked=%t", v.CallID, actionName(v.Action), v.Held, v.Hooked))
+	}
+	want := []string{
+		"call_a defer held=true hooked=false", "call_b defer held=true hooked=true", "call_c defer held=false hooked=true",
+		"call_a allow held=true hooked=false", "call_b allow held=true hooked=true",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("verdicts = %q\nwant %q", got, want)
+	}
+
+	// After a restart, for a call cut off that the engine decides again.
+	j = &journal{}
+	cut := &agentturn.RunEnd{RunID: "run_1", Pending: []agentturn.PendingCall{{Call: bash("c1", "push origin").Call, Reason: agentturn.PendingAborted, Tool: shell}}}
+	if _, err := answersResumed(ctx, build(j), &judge{}, cut); err != nil {
+		t.Fatal(err)
+	}
+	if vs := j.all(); len(vs) != 1 || vs[0].Action != agentturn.Allow || !vs[0].Hooked {
+		t.Errorf("run again: %+v", vs)
 	}
 }

@@ -603,7 +603,7 @@ func (e *Engine) cutOffCall(ctx context.Context, runID string, p agentturn.Pendi
 				// dispatch it repeats, so the rewrite runs again only
 				// when its tool says the rewrite is safe to.
 				if rr := agenttool.ReplayOf(ctx, tool, out.Args); rr != agenttool.ReplaySafe {
-					v.Action, v.Rule, v.Subject, v.By = agentturn.Block, nil, "", ByPolicy
+					v.Action, v.Rule, v.Hooked, v.Subject, v.By = agentturn.Block, nil, false, "", ByPolicy
 					v.Reason = "not run again: a hook rewrote the arguments, and replay is " + rr.String() + " for the rewrite"
 					return refuse(cutOffText)
 				}

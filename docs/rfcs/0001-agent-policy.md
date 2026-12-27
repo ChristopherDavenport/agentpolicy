@@ -1454,6 +1454,7 @@ A verdict is what was decided and why:
 | guard | the guard that decided content; empty otherwise |
 | action | allow, block or defer |
 | rule | the rule that fired, the rule a confined call passed over, or the rule granted; none for the default, a hook's stricter action, an answering hook's allow, a guard or a reviewer |
+| hooked | set when an ordinary hook blocked the call or asked about it, in the policy's place or beside its ask, or an answering hook allowed it; not on the record |
 | reason | the stable text; for a block of a call, what the model reads |
 | by | the decider: `policy`, `agent` or `human`; empty for a guard's, whose decider is the guard |
 | judged by | where a reviewer's judgement of the call can be read, as the reviewer gave it; empty otherwise |
@@ -1587,7 +1588,7 @@ The root module of this repository is the reference binding.
 | nested calls | `agentturn.ToolCallInfo.Parent` non-empty: decided and reported, no deferral remembered |
 | denial bound | `DenialBound{Consecutive, Total, Window}`, `DefaultDenialBound`, `WithDenialBound`, `ErrDenialBound`, `Engine.ResetReviews(ctx)` |
 | decider | `ByPolicy`, `ByAgent`, `ByHuman` |
-| verdict | `Verdict{RunID, Turn, CallID, Tool, Guard, Action, Rule, Reason, By, JudgedBy, AtBound, Held, Subject, Confined, Quarantined, Grant, Source, Scope, Set, Refused, Over, Policy}`; `WithObserver(fn)`, which adds an observer |
+| verdict | `Verdict{RunID, Turn, CallID, Tool, Guard, Action, Rule, Hooked, Reason, By, JudgedBy, AtBound, Held, Subject, Confined, Quarantined, Grant, Source, Scope, Set, Refused, Over, Policy}`; `WithObserver(fn)`, which adds an observer |
 | record | `VerdictNS = "agentpolicy:verdict"`; `Verdict.Record()` → namespace and bytes |
 | presets | `Tools{Read, Edit, Execute}`; `Suggest`, `AutoEdit`, `FullAuto` |
 | guard | `guard.Guard{Name, Check}`, `guard.New`; `guard.Input{Items, Instructions}`, `guard.Message`, `guard.Output{Response, Results, Final}` and `Output.Answer()`; `guard.Verdict{Action, Reason, Items, Instructions, Quarantine}`, the quarantine kept with `agentturn.Quarantine` |
@@ -1794,6 +1795,8 @@ listed in the changelog as one.
 - A hook's defer that adds nothing to the policy's reason is given one,
   `approval required by a hook of the host` ([Hooks](#hooks)). Draft 0.5
   left the policy's reason, or none.
+- A verdict says that a hook made the action or a part of it, `hooked`
+  ([The verdict](#the-verdict)).
 - A person MAY approve one exact call for one use ([Approving one
   call](#approving-one-call)).
 - The denial bound is counted for each conversation. Draft 0.5 counted
