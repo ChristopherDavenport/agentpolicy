@@ -147,6 +147,11 @@ const heldPrefix = "held for approval: "
 // call to travel as the pending call's Args, which Resume runs an
 // approval with.
 //
+// An answer the host builds that is not the person's must say whose it is,
+// agentturn.Answer.WithBy with [ByAgent] or [ByPolicy]: one by nobody is
+// the person's, on the record, and here too, where it starts the
+// conversation's [DenialBound] again.
+//
 // Release changes nothing: it forgets no call and reports no verdict,
 // so a Resume that then does not start leaves the engine as it was,
 // and the front answers again and releases again. [Engine.Resumed]
