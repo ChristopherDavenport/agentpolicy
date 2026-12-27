@@ -338,7 +338,9 @@ func WithToolsFor(lookup func(ctx context.Context, name string) (agenttool.Tool,
 // decider, and adds what it says: a reason the verdict's does not
 // already hold continues it after "; ", and its Subject is the
 // verdict's when the verdict has none, so the person asked reads the
-// hook's why beside the rule's. That differs from
+// hook's why beside the rule's. When the hooks that defer a call leave it
+// with no reason, or with the policy's alone, the engine says so in their
+// place: "approval required by a hook of the host". That differs from
 // agentturn.ChainBeforeToolCall, which keeps the first reason of equal
 // actions. The first note stands, Terminate is set when any hook sets it, and arguments a
 // hook rewrites are passed to the hooks after it and are what the call
@@ -1177,8 +1179,8 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 	// policy is whether the verdict is still the policy's; asked whether
 	// an ordinary hook deferred the call, which no answering hook lifts;
 	// added the reasons hooks added to an equal defer, kept across a
-	// rewrite's decision.
-	policy, asked := true, false
+	// rewrite's decision; own the policy's reason alone.
+	policy, asked, own := true, false, v.Reason
 	var added []string
 	for _, fn := range e.hooks {
 		if v.Action == agentturn.Block {
@@ -1219,7 +1221,7 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			if r, cur := restrictiveness(again.act), restrictiveness(v.Action); r > cur || policy && r == cur {
 				keep := v.Subject
 				v.Action, v.Rule, v.Reason, v.Subject, v.By = again.act, again.rule, again.reason, again.subject, ByPolicy
-				policy, failed = true, again.failed
+				policy, failed, own = true, again.failed, again.reason
 				if r == cur && v.Action == agentturn.Defer {
 					// The hooks that deferred with the policy still did.
 					for _, why := range added {
@@ -1234,6 +1236,14 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 			}
 			v.Confined = c.by
 		}
+	}
+	if asked && v.Action == agentturn.Defer && (v.Reason == "" || v.Reason == own) {
+		// The reason is what the record keeps of who asked, which a restart
+		// reads ([Engine.openAgain]).
+		if v.Reason != "" {
+			v.Reason += "; "
+		}
+		v.Reason += hookAsksReason
 	}
 	open = v.Action == agentturn.Defer && policy && !asked && !pinned
 	if open {
@@ -1258,6 +1268,10 @@ func (e *Engine) foldHooks(ctx context.Context, a active, name string, info agen
 	}
 	return out, failed, open, nil
 }
+
+// hookAsksReason is the reason of a hook's ask that gives none, or none the
+// policy's does not hold.
+const hookAsksReason = "approval required by a hook of the host"
 
 // addReason continues v's reason with a hook's, after "; ", when it
 // says something the reason does not already hold, and reports whether

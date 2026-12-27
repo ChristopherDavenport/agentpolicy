@@ -803,6 +803,53 @@ func TestAnswersLeavesThePersonsOwnAsks(t *testing.T) {
 	}
 }
 
+// A hook that asks and adds nothing to the policy's reason leaves the
+// engine's word that it asked, so the call is still the person's after a
+// restart that the hook, a mode's say, did not come through.
+func TestAHooksAskSaysItWasAHooks(t *testing.T) {
+	ctx := context.Background()
+	const byDefault, byHook = "no rule allows bash: approval required by default", "approval required by a hook of the host"
+	rewrite := func(reason string) Option {
+		return WithHooks(func(context.Context, agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+			return &agentturn.ToolDecision{Action: agentturn.Defer, Reason: reason, Args: json.RawMessage(`{"command":"push fork"}`)}, nil
+		})
+	}
+	ask := func(reason string) Option {
+		return WithHooks(hookOn("push", agentturn.ToolDecision{Action: agentturn.Defer, Reason: reason}))
+	}
+	tests := []struct {
+		name string
+		def  Default
+		opts []Option
+		want string
+	}{
+		{"no reason", Ask(), []Option{ask("")}, byDefault + "; " + byHook},
+		{"no reason, twice", Ask(), []Option{ask(""), ask("")}, byDefault + "; " + byHook},
+		{"a reason the policy's holds", Ask(), []Option{ask("approval required")}, byDefault + "; " + byHook},
+		{"no reason, with a rewrite", Ask(), []Option{rewrite("")}, byDefault + "; " + byHook},
+		{"no reason, over an allow", Allow(), []Option{ask("")}, byHook},
+		{"a reason beside one with none", Ask(), []Option{ask(""), ask("pushes are watched")}, byDefault + "; pushes are watched"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			infos := batch("run_1", "push origin")
+			ds := decideAll(t, ctx, buildFor(t, Policy{Default: tt.def}, tt.opts...), infos)
+			if ds[0].Action != agentturn.Defer || ds[0].Reason != tt.want {
+				t.Errorf("decision = %s %q, want %q", actionName(ds[0].Action), ds[0].Reason, tt.want)
+			}
+			end := pendingOf("run_1", infos, ds)
+			end.Pending[0].Args = nil // as a call no hook rewrote
+			answers, err := buildFor(t, Policy{Default: Ask()}).Answers(ctx, ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+				t.Error("the reviewer was asked")
+				return Review{}, nil
+			}), end)
+			if !errors.Is(err, ErrUnanswered) || len(answers) != 0 {
+				t.Errorf("answers = %+v, %v", answers, err)
+			}
+		})
+	}
+}
+
 // The record names who allowed a held call when it is released, and only
 // in a word the loop takes.
 func TestAReleaseNamesWhoAllowedTheCall(t *testing.T) {

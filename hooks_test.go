@@ -57,10 +57,10 @@ func TestHookFoldKeepsTheHooksPart(t *testing.T) {
 			reason: "no rule allows bash: approval required by default; git touches the remote", subject: "git push origin",
 		},
 		{
-			name:   "a reason the verdict already holds is not repeated",
+			name:   "a reason the verdict already holds is not repeated, only that a hook asks",
 			policy: Policy{Default: Ask()}, hooks: hookList(again),
 			call:   call("c1", "bash", `{"command":"git push origin"}`),
-			reason: "no rule allows bash: approval required by default", subject: "git push origin",
+			reason: "no rule allows bash: approval required by default; approval required by a hook of the host", subject: "git push origin",
 		},
 	}
 	for _, tt := range tests {

@@ -43,6 +43,11 @@ versions may break the API.
   only when the policy's own ask comes out, for the recorded reason and
   arguments. A call with no `PendingCall.Decision`, or with no tool on the
   pending call and none named by `WithTools`, is the person's.
+- Changed: a `WithHooks` hook that defers a call and gives no reason, or one
+  the policy's reason already holds, is given one, `approval required by a
+  hook of the host`, after the policy's reason and `; ` when the policy asks
+  too. The reason was the policy's alone, or empty, so nothing on the record
+  said that a hook had asked.
 - Added: `Review.JudgedBy` and `Verdict.JudgedBy`, recorded as
   `judged_by`, where the host says the judgement can be read; and
   `Verdict.AtBound`, recorded as `at_bound`, on a call the denial bound

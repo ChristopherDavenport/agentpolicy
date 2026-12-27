@@ -310,7 +310,9 @@ func cleanReason(reason string) string {
 // the call's decision gives and with the arguments it gave, r is asked.
 // Anything else is the person's, since it is not known who asked: a call
 // with no decision, one with no tool when [WithTools] names none, and one
-// the rules now decide otherwise.
+// the rules now decide otherwise. The reason names no source, so an ask rule
+// or a constraint of the person's that is gone since is not told from an ask
+// of the policy's own that now gives the same reason.
 //
 // Answers completes with [Engine.Release], so a pending call it could
 // not answer is [ErrUnanswered], returned with the answers and joined

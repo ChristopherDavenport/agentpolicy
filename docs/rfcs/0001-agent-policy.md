@@ -632,6 +632,10 @@ first:
   hook's. This differs from agentturn RFC 0001's chain fold, which
   keeps the first reason on an equal action: here the person asked
   reads why the host's hook asks as well as why the policy does;
+- when the hooks that defer a call leave it with no reason, or with the
+  policy's alone, the verdict's reason is, or continues `; ` and,
+  `approval required by a hook of the host`, so the record says that the
+  ask is not the policy's own;
 - the first note stands, and terminate is set when any hook sets it;
 - arguments a hook rewrites pass to the hooks after it, are what the
   call runs with, and are decided again, their confinement read from
@@ -1787,6 +1791,9 @@ listed in the changelog as one.
   or a constraint asks about, or one of which that is not known ([Answers
   without a human](#answers-without-a-human)). Draft 0.5 gave it every
   call that waited. This is a breaking change.
+- A hook's defer that adds nothing to the policy's reason is given one,
+  `approval required by a hook of the host` ([Hooks](#hooks)). Draft 0.5
+  left the policy's reason, or none.
 - A person MAY approve one exact call for one use ([Approving one
   call](#approving-one-call)).
 - The denial bound is counted for each conversation. Draft 0.5 counted
