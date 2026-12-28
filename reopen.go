@@ -12,7 +12,7 @@ import (
 )
 
 // What the model reads for a waiting call the rules stopped. refusalText
-// follows waitedText.
+// follows waitedText, or why the call could not be evaluated.
 const (
 	waitedText        = "The call waited for an answer and did not run."
 	needsApprovalText = "It now needs approval. Call it again to ask for approval."
@@ -48,25 +48,19 @@ func (e *Engine) inForce(d deferredCall) bool {
 	if d.at == 0 {
 		return false
 	}
-	was, now := d.rules, e.activeScope(d.scope, d.inherited...)
-	return now.gen == was.gen || now.replaced == was.replaced && reflect.DeepEqual(now.rules(), was.rules())
+	return d.rules.same(e.activeScope(d.scope, d.inherited...))
+}
+
+// same reports whether now, a later snapshot for the same scope, has the
+// rules of a.
+func (a active) same(now active) bool {
+	return now.gen == a.gen || now.replaced == a.replaced && reflect.DeepEqual(now.rules(), a.rules())
 }
 
 // rules is what decides a call, of the snapshot.
 func (a active) rules() []any {
 	return []any{a.policy.Deny, a.policy.Ask, a.policy.Allow, a.policy.Default, a.grants, a.inherited}
 }
-
-// reread is what readAgain made of a waiting call.
-type reread int
-
-const (
-	// asItWas: the rules it was decided under hold, or it is refused.
-	asItWas reread = iota
-	readAnew
-	// unreadable: refused, but only because it could not be evaluated.
-	unreadable
-)
 
 // readAgain is how the waiting call p, known as d, stands under the rules in
 // force: refused, held or asked about, as refused and verdict.Held of the
@@ -75,10 +69,11 @@ const (
 // call stays asked, and a held one a person or a reviewer approved stays
 // held though the rules ask. It has no hold, and remembers and reports
 // nothing. A call the engine remembers is read in the grant scope it was
-// decided in, any other in ctx's. The error is ctx's alone.
-func (e *Engine) readAgain(ctx context.Context, runID string, p agentturn.PendingCall, d deferredCall, args json.RawMessage) (deferredCall, reread, error) {
+// decided in, any other in ctx's. failed reports a call refused only because
+// it could not be evaluated. The error is ctx's alone.
+func (e *Engine) readAgain(ctx context.Context, runID string, p agentturn.PendingCall, d deferredCall, args json.RawMessage) (_ deferredCall, failed bool, _ error) {
 	if d.refused != nil || e.inForce(d) {
-		return d, asItWas, nil
+		return d, false, nil
 	}
 	known, was, shown := d.at != 0, d.verdict, d.info.Args
 	if !known {
@@ -104,7 +99,7 @@ func (e *Engine) readAgain(ctx context.Context, runID string, p agentturn.Pendin
 	v := blocked
 	out, failed, open, err := e.evaluate(ctx, d.rules, d.info, &v)
 	if cerr := ctx.Err(); cerr != nil {
-		return d, unreadable, cerr
+		return d, false, cerr
 	}
 	if err == nil && v.Action != agentturn.Block && d.info.Tool == nil && !e.noFacts && e.matchers[name].Subjects == nil {
 		err = errNoTool
@@ -141,10 +136,7 @@ func (e *Engine) readAgain(ctx context.Context, runID string, p agentturn.Pendin
 	v.Action = agentturn.Defer
 	out.Action, out.Reason, out.By, out.Held, out.Subject = v.Action, v.Reason, v.By, v.Held, v.Subject
 	d.verdict, d.decision = v, out
-	if failed {
-		return d, unreadable, nil
-	}
-	return d, readAnew, nil
+	return d, failed, nil
 }
 
 // approval is the answer to a pending call somebody approved: a, or the
@@ -162,12 +154,12 @@ func (e *Engine) approval(ctx context.Context, runID string, p agentturn.Pending
 	if args == nil {
 		args = d.info.Args
 	}
-	now, _, err := e.readAgain(ctx, runID, p, d, args)
+	now, failed, err := e.readAgain(ctx, runID, p, d, args)
 	if err != nil {
 		return agentturn.Answer{}, err
 	}
 	if now.refused != nil {
-		no := e.refuse(p, *now.refused, deniedText(p, now.refused.Reason), a.By == ByHuman || a.By == "")
+		no := e.refuse(runID, p, *now.refused, deniedText(p, now.refused.Reason, failed), a.By == ByHuman || a.By == "")
 		no.Terminate = a.Terminate
 		return no, nil
 	}
@@ -181,14 +173,14 @@ func (e *Engine) approval(ctx context.Context, runID string, p agentturn.Pending
 // approval, or its refusal when the rules in force no longer allow it. args
 // are those it would run with, nil for its own.
 func (e *Engine) releaseHeld(ctx context.Context, runID string, p agentturn.PendingCall, d deferredCall, args json.RawMessage) (agentturn.Answer, error) {
-	now, _, err := e.readAgain(ctx, runID, p, d, args)
+	now, failed, err := e.readAgain(ctx, runID, p, d, args)
 	switch {
 	case err != nil:
 		return agentturn.Answer{}, err
 	case now.refused != nil:
-		return e.refuse(p, *now.refused, deniedText(p, now.refused.Reason), false), nil
+		return e.refuse(runID, p, *now.refused, deniedText(p, now.refused.Reason, failed), false), nil
 	case !now.verdict.Held:
-		return e.refuse(p, notReleased(now.verdict), nowAsksText(p), false), nil
+		return e.refuse(runID, p, notReleased(now.verdict), nowAsksText(p), false), nil
 	}
 	ans := agentturn.Approve(p.Call.CallID)
 	if ans.Args = now.args; ans.Args == nil && !sameArgs(now.info.Args, pendingArgs(p)) {
@@ -206,10 +198,6 @@ func notReleased(asks Verdict) Verdict {
 	return asks
 }
 
-// keptRefusals is how many refusals the engine keeps the verdict of, the
-// oldest dropped first.
-const keptRefusals = 1024
-
 // refusal is a call the rules in force stopped as it was to be released:
 // the answer, the verdict to report once a resumed run takes it, and
 // whether a person had approved the call.
@@ -219,58 +207,49 @@ type refusal struct {
 	person  bool
 }
 
-// refuse is the policy's refusal of a waiting call. Its verdict is kept
-// beside every other the call was given until [Engine.Resumed] reads the
-// one resumed with: a front may release twice, or answer otherwise.
-func (e *Engine) refuse(p agentturn.PendingCall, v Verdict, text string, person bool) agentturn.Answer {
-	ans := agentturn.Output(openresponses.NewFunctionCallOutput(p.Call.CallID, text)).WithBy(ByPolicy).WithReason(v.Reason)
+// refuse is the policy's refusal of a waiting call of the run. Its verdict
+// is kept beside every other the call was given until [Engine.Resumed] reads
+// the one resumed with: a front may release twice, or answer otherwise.
+func (e *Engine) refuse(runID string, p agentturn.PendingCall, v Verdict, text string, person bool) agentturn.Answer {
+	id := p.Call.CallID
+	ans := agentturn.Output(openresponses.NewFunctionCallOutput(id, text)).WithBy(ByPolicy).WithReason(v.Reason)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.refusals = slices.DeleteFunc(e.refusals, func(r refusal) bool {
-		return r.verdict.RunID == v.RunID && sameAnswer(r.answer, ans)
-	})
-	e.refusals = append(e.refusals, refusal{answer: ans, verdict: v, person: person})
-	if len(e.refusals) > keptRefusals {
-		e.refusals = e.refusals[1:]
+	calls := e.refusals[runID]
+	if calls == nil {
+		calls = make(map[string][]refusal)
+		e.refusals[runID] = calls
 	}
+	others := slices.DeleteFunc(calls[id], func(r refusal) bool { return sameAnswer(r.answer, ans) })
+	calls[id] = append(others, refusal{answer: ans, verdict: v, person: person})
 	return ans
 }
 
-// refusalOf returns the refusal a is, of those given in the run.
+// refusalOf returns the refusal a is, of those given in the run, with its
+// verdict named for that run: Reopen may have made it in an earlier one.
 func (e *Engine) refusalOf(runID string, a agentturn.Answer) (refusal, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, r := range e.refusals {
-		if r.verdict.RunID == runID && sameAnswer(r.answer, a) {
+	for _, r := range e.refusals[runID][a.CallID] {
+		if sameAnswer(r.answer, a) {
+			r.verdict.RunID = runID
 			return r, true
 		}
 	}
 	return refusal{}, false
 }
 
-// dropRefusals drops the refusals given in run, but moves those of the calls
-// in still to next. The caller holds e.mu.
-func (e *Engine) dropRefusals(run, next string, still map[string]bool) {
-	kept := e.refusals[:0]
-	for _, r := range e.refusals {
-		if r.verdict.RunID == run {
-			if !still[r.answer.CallID] {
-				continue
-			}
-			r.verdict.RunID = next
-		}
-		kept = append(kept, r)
-	}
-	clear(e.refusals[len(kept):])
-	e.refusals = kept
-}
-
-// deniedText is what the model reads for a waiting call the rules deny.
-func deniedText(p agentturn.PendingCall, reason string) string {
+// deniedText is what the model reads for a waiting call the rules deny, or
+// that failed to be evaluated, which it reads the reason of, as in Decide.
+func deniedText(p agentturn.PendingCall, reason string, failed bool) string {
+	text := waitedText
 	if p.MayHaveRun() {
-		return cutOffText + " " + refusalText(reason, ByPolicy)
+		text = cutOffText
 	}
-	return waitedText + " " + refusalText(reason, ByPolicy)
+	if failed {
+		return text + " " + cleanReason(reason) + "."
+	}
+	return text + " " + refusalText(reason, ByPolicy)
 }
 
 // nowAsksText is what the model reads for a held call that now asks.
@@ -328,14 +307,14 @@ func (e *Engine) Reopen(ctx context.Context, end *agentturn.RunEnd) ([]agentturn
 			continue
 		}
 		d, known := e.recall(end.RunID, p)
-		now, how, err := e.readAgain(ctx, end.RunID, p, d, nil)
+		now, failed, err := e.readAgain(ctx, end.RunID, p, d, nil)
 		if err != nil {
 			return nil, err
 		}
-		if how == unreadable || how == asItWas && !known {
+		if failed || !known && d.refused != nil {
 			continue
 		}
-		if how == readAnew {
+		if !known || now.rules.gen != d.rules.gen {
 			reopened[p.Call.CallID] = now
 		}
 		if !p.MayHaveRun() {

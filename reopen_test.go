@@ -65,6 +65,10 @@ func deniedAnswer(id, reason string) agentturn.Answer {
 	return refusedAnswer(id, reason, "The call waited for an answer and did not run. Denied by policy: "+reason+". Do not pursue the same outcome through a workaround, indirect execution or policy circumvention.")
 }
 
+func unreadAnswer(id, reason string) agentturn.Answer {
+	return refusedAnswer(id, reason, "The call waited for an answer and did not run. "+reason+".")
+}
+
 func asksAnswer(id, why string) agentturn.Answer {
 	return refusedAnswer(id, "not released: "+why, "The call did not run: it now needs approval. Call it again to ask for approval.")
 }
@@ -127,7 +131,7 @@ func TestReleaseUnderChangedRules(t *testing.T) {
 		{"an approved call now allowed", "bash(git:*)", "", "", ok,
 			[]agentturn.Answer{releasedAnswer("call_a", added), ok}, addDone},
 		{"a call that cannot be evaluated", "bash(git add:*)", "bash(git push:*)", "", agentturn.ApproveWith("call_b", args("git push $(x)")),
-			[]agentturn.Answer{releasedAnswer("call_a", added), deniedAnswer("call_b", "bash call could not be evaluated: command substitution is not supported")},
+			[]agentturn.Answer{releasedAnswer("call_a", added), unreadAnswer("call_b", "bash call could not be evaluated: command substitution is not supported")},
 			addDone + "|call_b block held=false by policy: bash call could not be evaluated: command substitution is not supported"},
 		{"an output for a call now denied", "bash(git add:*)", "", "bash(git push:*)", no,
 			[]agentturn.Answer{releasedAnswer("call_a", added), no}, addDone},
@@ -411,7 +415,7 @@ func TestReleaseFindsTheCallsTool(t *testing.T) {
 		{"the pending call's", "git status; rm x", shell, nil, "shell(rm:*)", deniedAnswer("call_a", denied)},
 		{"the lookup's", "git status; rm x", nil, []Option{lookup}, "shell(rm:*)", deniedAnswer("call_a", denied)},
 		{"allowed with it", "git status", nil, []Option{lookup}, "shell(rm:*)", releasedAnswer("call_a", "allowed by shell(git:*)")},
-		{"not found", "git status; rm x", nil, nil, "shell(rm:*)", deniedAnswer("call_a", unknown)},
+		{"not found", "git status; rm x", nil, nil, "shell(rm:*)", unreadAnswer("call_a", unknown)},
 		{"not found, denied by its own arguments", "git status; rm x", nil, nil, "shell(git:*)", deniedAnswer("call_a", "denied by shell(git:*)")},
 		{"not found, with claims off", "git status", nil, []Option{WithoutFacts()}, "shell(rm:*)", releasedAnswer("call_a", "allowed by shell(git:*)")},
 	}
@@ -1207,21 +1211,11 @@ func TestResumedReportsTheAnswersResumedWith(t *testing.T) {
 		t.Errorf("the resume after it: %+v", vs)
 	}
 
-	// Never resumed: dropped with the run, and bounded without.
+	// Never resumed: dropped with the run.
 	e, _, end, _ = setup(t)
 	e.Forget(end.RunID)
 	if len(e.refusals) != 0 {
 		t.Errorf("%d refusals kept of a forgotten run", len(e.refusals))
-	}
-	for i := range keptRefusals + 10 {
-		run := *end
-		run.RunID = fmt.Sprintf("run_%d", i)
-		if _, err := e.Release(ctx, &run, ok); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(e.refusals) != keptRefusals {
-		t.Errorf("kept %d refusals", len(e.refusals))
 	}
 }
 
@@ -1470,5 +1464,59 @@ func TestAnswersReadsACutOffCallAgain(t *testing.T) {
 				t.Errorf("reported %s", reported(vs))
 			}
 		})
+	}
+}
+
+// Every refusal of a run is kept until it is resumed, however many.
+func TestResumedReportsEveryRefusal(t *testing.T) {
+	ctx := context.Background()
+	j := &journal{}
+	e := buildFor(t, Policy{Deny: rules(t, "bash"), Default: Ask()}, WithObserver(j.observe))
+	const n = 1100
+	end := &agentturn.RunEnd{RunID: "run_1"}
+	var approvals []agentturn.Answer
+	for i := range n {
+		c := bash(fmt.Sprintf("c%d", i), "rm x").Call
+		end.Pending = append(end.Pending, agentturn.PendingCall{Call: c, Reason: agentturn.PendingDeferred, Decision: &agentturn.ToolDecision{Action: agentturn.Defer, By: ByPolicy, Reason: "asked"}})
+		approvals = append(approvals, agentturn.Approve(c.CallID).WithBy(ByHuman))
+	}
+	got, err := e.Release(ctx, end, approvals...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Resumed(ctx, end, got, ranAll)
+	if len(j.all()) != n || len(e.refusals) != 0 {
+		t.Errorf("%d of %d reported, %d runs kept", len(j.all()), n, len(e.refusals))
+	}
+}
+
+// A refusal belongs to the run it was given in, also of a call Reopen found
+// denied in a run before it: it is reported once, for that run, and gone.
+func TestARefusalBelongsToTheRunOfItsRelease(t *testing.T) {
+	ctx := context.Background()
+	after := Policy{Allow: rules(t, "bash(git add:*)"), Deny: rules(t, "bash(git push:*)"), Default: Ask()}
+	for _, reopen := range []bool{false, true} {
+		e, j, end := changedRules(ctx, t, "SetPolicy", waited(t), after, nil, "git add -A", "git push")
+		ok := agentturn.Approve("call_b").WithBy(ByHuman)
+		if reopen {
+			var err error
+			if end.Pending, err = e.Reopen(ctx, end); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := e.Release(ctx, end, ok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := &agentturn.RunEnd{RunID: "run_2", Pending: end.Pending}
+		e.Resumed(ctx, end, got, next)
+		if got, err = e.Release(ctx, next, ok); err != nil {
+			t.Fatal(err)
+		}
+		e.Resumed(ctx, next, got, ranAll)
+		vs := slices.DeleteFunc(j.all(), func(v Verdict) bool { return v.CallID != "call_b" })
+		if len(vs) != 1 || vs[0].RunID != "run_2" || vs[0].Action != agentturn.Block || len(e.refusals) != 0 {
+			t.Errorf("reopened=%t: %+v, %d runs kept", reopen, vs, len(e.refusals))
+		}
 	}
 }

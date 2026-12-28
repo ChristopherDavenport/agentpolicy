@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"strings"
@@ -51,7 +52,7 @@ func (e *Engine) Forget(runID string) {
 	defer e.mu.Unlock()
 	delete(e.deferred, runID)
 	delete(e.answering, runID)
-	e.dropRefusals(runID, "", nil)
+	delete(e.refusals, runID)
 	e.dropAsked(runID)
 	e.dropBatches(runID)
 }
@@ -163,7 +164,7 @@ const heldPrefix = "held for approval: "
 //     decision gives it, read from the model's own: a rewrite made in
 //     another process may not hold in this one.
 //
-// A call that cannot be evaluated is refused as denied, a hook that fails
+// A call that cannot be evaluated is refused, with why, a hook that fails
 // and a tool that cannot be found included: without its tool, the pending
 // call's or the one [WithTools] names, nothing reads its facts claim. When
 // ctx ends meanwhile, Release returns its error and no answers. A call the
@@ -184,6 +185,10 @@ const heldPrefix = "held for approval: "
 // agentturn.Answer.WithBy with [ByAgent] or [ByPolicy]: one by nobody is
 // the person's, on the record, and here too, where it starts the
 // conversation's [DenialBound] again.
+//
+// Call Release before every Resume, also when no call was held, since it is
+// what reads the rules again, and resume with what the last one returned:
+// earlier answers were made under the rules of their moment.
 //
 // Release settles nothing: it forgets no call and reports no verdict,
 // though it keeps that of each refusal the rules made, for Resumed,
@@ -448,7 +453,12 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		// decided about them moves with them.
 		e.moveCalls(end.RunID, next.RunID, still)
 	}
-	e.dropRefusals(end.RunID, next.RunID, still)
+	refused := e.refusals[end.RunID]
+	delete(e.refusals, end.RunID)
+	maps.DeleteFunc(refused, func(id string, _ []refusal) bool { return !still[id] })
+	if len(refused) > 0 {
+		e.refusals[next.RunID] = refused
+	}
 	e.dropAsked(end.RunID)
 	e.dropBatches(end.RunID)
 	for _, approved := range reviewed {

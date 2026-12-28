@@ -1198,9 +1198,10 @@ func TestEveryAnswerNamesItsDecider(t *testing.T) {
 }
 
 // The rules change while the reviewer judges: a call they then deny is
-// blocked by the policy, and the approval is neither reported, counted nor
-// kept. An ask or an allow leaves the approval standing. The call is judged
-// for its own decision when handed first, and as a sibling when not.
+// blocked by the policy, and one they allow runs by their word: the approval
+// is neither reported nor counted. It stands when they still ask, and the
+// reviewer is asked once. The call is judged for its own decision when
+// handed first, and as a sibling when not.
 func TestReviewerApprovesUnderTheRulesInForce(t *testing.T) {
 	ctx := context.Background()
 	const approved = "allow by agent: approved by reviewer: why"
@@ -1212,7 +1213,7 @@ func TestReviewerApprovesUnderTheRulesInForce(t *testing.T) {
 	}{
 		{"denied", Policy{Deny: rules(t, "bash(good:*)"), Default: Ask()}, "block by policy: denied by bash(good:*)", false},
 		{"asked about", Policy{Ask: rules(t, "bash(good:*)"), Default: Ask()}, approved, true},
-		{"allowed", Policy{Allow: rules(t, "bash(good:*)"), Default: Ask()}, approved, true},
+		{"allowed", Policy{Allow: rules(t, "bash(good:*)"), Default: Ask()}, "allow by policy: allowed by bash(good:*)", false},
 	}
 	for _, tt := range tests {
 		for _, commands := range [][]string{{"good"}, {"good", "no"}, {"ls", "good"}} {
@@ -1222,6 +1223,7 @@ func TestReviewerApprovesUnderTheRulesInForce(t *testing.T) {
 				changing := ReviewerFunc(func(ctx context.Context, info agentturn.ToolCallInfo, v Verdict) (Review, error) {
 					if strings.Contains(string(info.Args), "good") {
 						after := tt.after
+						after.Deny = append(rules(t, "bash(no:*)"), after.Deny...)
 						after.Allow = append(rules(t, "bash(ls:*)"), after.Allow...)
 						if err := e.SetPolicy(ctx, after, "a mode change"); err != nil {
 							t.Error(err)
@@ -1239,14 +1241,14 @@ func TestReviewerApprovesUnderTheRulesInForce(t *testing.T) {
 					decide(t, ctx, e, info)
 				}
 				d := decide(t, ctx, e, infos[i])
-				if got := fmt.Sprintf("%s by %s: %s", actionName(d.Action), d.By, d.Reason); i == 0 && got != tt.want || i > 0 && d.Action == agentturn.Allow != tt.counted {
+				if got := fmt.Sprintf("%s by %s: %s", actionName(d.Action), d.By, d.Reason); got != tt.want {
 					t.Errorf("decision = %s, want %s", got, tt.want)
 				}
 				if got := e.reviews[""].consecutive == 0; got != tt.counted {
 					t.Errorf("the approval counted = %t, want %t", got, tt.counted)
 				}
-				if got := len(e.settled) == 1; got != tt.counted {
-					t.Errorf("the approval kept = %t, want %t", got, tt.counted)
+				if len(r.asked) != 1 {
+					t.Errorf("the reviewer was asked about %v", r.asked)
 				}
 				vs := slices.DeleteFunc(j.all(), func(v Verdict) bool { return v.Grant != "" || v.CallID != infos[i].Call.CallID })
 				if len(vs) != 1 || vs[0].Action != d.Action || vs[0].Reason != d.Reason || vs[0].By != d.By {
@@ -1260,8 +1262,8 @@ func TestReviewerApprovesUnderTheRulesInForce(t *testing.T) {
 	}
 }
 
-// A context that ends as the approved call is read again decides nothing:
-// the approval is not kept or counted, and the call does not run.
+// A context that ends as the approved call is decided again decides nothing:
+// the approval is not counted, and the call waits.
 func TestReviewerApprovalUnderADoneContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1277,13 +1279,13 @@ func TestReviewerApprovalUnderADoneContext(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	if d := decide(t, ctx, e, bash("c1", "good")); d.Action != agentturn.Defer || len(e.settled) != 0 || len(e.reviews) != 0 {
-		t.Errorf("decision = %+v, %d kept, %d counts", d, len(e.settled), len(e.reviews))
+	if d := decide(t, ctx, e, bash("c1", "good")); d.Action != agentturn.Defer || len(e.reviews) != 0 {
+		t.Errorf("decision = %+v, %d counts", d, len(e.reviews))
 	}
 }
 
 // The rules change while the reviewer judges a sibling: the call the policy
-// allowed before is read again, and runs only when they still allow it.
+// allowed before is decided again: denied, put to the reviewer, or run.
 func TestASiblingsReviewOutlastsTheRules(t *testing.T) {
 	for name, tt := range map[string]struct {
 		after  Policy
@@ -1291,7 +1293,7 @@ func TestASiblingsReviewOutlastsTheRules(t *testing.T) {
 		want   string
 	}{
 		"denied":        {Policy{Deny: rules(t, "bash(ls:*)"), Default: Ask()}, false, "block denied by bash(ls:*)"},
-		"asked about":   {Policy{Ask: rules(t, "bash(ls:*)"), Default: Ask()}, false, "block not released: approval required by bash(ls:*)"},
+		"asked about":   {Policy{Ask: rules(t, "bash(ls:*)"), Default: Ask()}, false, "allow approved by reviewer"},
 		"still allowed": {Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, false, "allow allowed by bash(ls:*)"},
 		"context ended": {Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, true, "defer held for approval: allowed by bash(ls:*)"},
 	} {
@@ -1320,5 +1322,97 @@ func TestASiblingsReviewOutlastsTheRules(t *testing.T) {
 				t.Errorf("verdicts = %+v", vs)
 			}
 		})
+	}
+}
+
+// Any hook may wait on someone: a call the rules come to deny meanwhile does
+// not run, whether its own hook waited or a sibling's. A hook is called
+// again for the call only when the rules did change and do not deny it.
+func TestAHookOutlastsTheRules(t *testing.T) {
+	ctx := context.Background()
+	ls := Policy{Allow: rules(t, "bash(ls:*) bash(make:*)"), Default: Ask()}
+	for name, tt := range map[string]struct {
+		waits  string
+		after  *Policy
+		want   string
+		called int
+	}{
+		"its own, denied":        {"call_a", &Policy{Deny: rules(t, "bash(ls:*)"), Default: Ask()}, "block denied by bash(ls:*)", 1},
+		"a sibling's, denied":    {"call_b", &Policy{Deny: rules(t, "bash(ls:*)"), Default: Ask()}, "block denied by bash(ls:*)", 1},
+		"its own, allowed":       {"call_a", &ls, "allow allowed by bash(ls:*)", 2},
+		"its own, no change":     {"call_a", nil, "allow allowed by bash(ls:*)", 1},
+		"a sibling's, no change": {"call_b", nil, "allow allowed by bash(ls:*)", 1},
+	} {
+		for _, answering := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s answering=%t", name, answering), func(t *testing.T) {
+				var e *Engine
+				called := map[string]int{}
+				hook := func(_ context.Context, info agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+					id := info.Call.CallID
+					called[id]++
+					if id == tt.waits && called[id] == 1 && tt.after != nil {
+						_ = e.SetPolicy(ctx, *tt.after, "a mode change")
+					}
+					return &agentturn.ToolDecision{Action: agentturn.Allow, Reason: "yes"}, nil
+				}
+				before, opt, want := ls, WithHooks(hook), tt.want
+				if answering {
+					// The policy asks, and the hook's someone allows.
+					before, opt = Policy{Default: Ask()}, WithAnsweringHooks(hook)
+					if want == "allow allowed by bash(ls:*)" && tt.after == nil {
+						want = "allow yes"
+					}
+				}
+				e = buildFor(t, before, opt)
+				d := decide(t, ctx, e, batch("run_1", "ls", "make")[0])
+				if got := decisions([]*agentturn.ToolDecision{d}); got != want {
+					t.Errorf("decision = %s, want %s", got, want)
+				}
+				if got := called["call_a"]; !answering && got != tt.called || got > tt.called {
+					t.Errorf("the hook was called %d times", got)
+				}
+			})
+		}
+	}
+}
+
+// Rules that change under every decision end in a block that says so, and
+// a hook that always changes them does not keep Decide from returning.
+func TestDecideWhileTheRulesKeepChanging(t *testing.T) {
+	ctx := context.Background()
+	var e *Engine
+	j, called := &journal{}, 0
+	e = buildFor(t, waited(t), WithObserver(j.observe), WithHooks(func(context.Context, agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+		called++
+		return &agentturn.ToolDecision{Note: "a note", Terminate: true}, e.SetPolicy(ctx, waited(t), "again")
+	}))
+	d := decide(t, ctx, e, bash("c1", "git add -A"))
+	want := agentturn.ToolDecision{Action: agentturn.Block, By: ByPolicy, Reason: "bash call was not decided: the rules kept changing meanwhile", Subject: d.Subject}
+	if !reflect.DeepEqual(*d, want) || called != 4 {
+		t.Errorf("decision = %+v after %d", d, called)
+	}
+	if vs := slices.DeleteFunc(j.all(), func(v Verdict) bool { return v.Grant != "" }); len(vs) != 1 || vs[0].Reason != want.Reason || vs[0].Action != agentturn.Block {
+		t.Errorf("verdicts = %+v", vs)
+	}
+}
+
+// The denial count moves once however often a call is decided: once for a
+// refusal, and for an approval once it stands.
+func TestACallDecidedAgainIsCountedOnce(t *testing.T) {
+	ctx := context.Background()
+	var e *Engine
+	r := &judge{}
+	changing := ReviewerFunc(func(ctx context.Context, info agentturn.ToolCallInfo, v Verdict) (Review, error) {
+		rev, err := r.Review(ctx, info, v)
+		_ = e.SetPolicy(ctx, Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, "again")
+		return rev, err
+	})
+	e = buildFor(t, Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, WithReviewer(changing, nil), WithDenialBound(DenialBound{Total: 9, Window: 9}))
+	ds := decideAll(t, ctx, e, batch("run_1", "ls", "good", "bad"))
+	if got, want := decisions(ds), "allow allowed by bash(ls:*)|allow approved by reviewer: why|block "+refused; got != want {
+		t.Errorf("decisions = %s\nwant %s", got, want)
+	}
+	if got := e.reviews[""].refused; len(got) != 2 || len(r.asked) != 2 {
+		t.Errorf("counted %v, asked about %v", got, r.asked)
 	}
 }

@@ -289,8 +289,8 @@ func TestAskInRunTheAnswerNamesItsDecider(t *testing.T) {
 
 // The rules change while the person is asked: what they then deny does not
 // run, approved or held beside the approved call, and a held call they now
-// ask about does not either. The call handed first is the one read before
-// the question, whichever it is.
+// ask about is asked about there and then. The call handed first is the one
+// read before the question, whichever it is.
 func TestAskInRunReadsAgainAfterTheAnswer(t *testing.T) {
 	const add, push = "git add -A", "git push"
 	allowed, approved := "allow released: allowed by bash(git add:*)", "allow approval required by bash(git push:*)"
@@ -300,13 +300,14 @@ func TestAskInRunReadsAgainAfterTheAnswer(t *testing.T) {
 		ask      string
 		deny     string
 		want     string
+		asked    int
 	}{
-		{"the approved call, handed first", []string{push, add}, "", "bash(git push:*)", "block denied by bash(git push:*)|allow allowed by bash(git add:*)"},
-		{"the approved call, handed last", []string{add, push}, "", "bash(git push:*)", allowed + "|block denied by bash(git push:*)"},
-		{"the other call, handed first", []string{add, push}, "bash(git push:*)", "bash(git add:*)", "block denied by bash(git add:*)|" + approved},
-		{"the other call, handed last", []string{push, add}, "bash(git push:*)", "bash(git add:*)", approved + "|block denied by bash(git add:*)"},
-		{"the other call now asks", []string{add, push}, "bash(git:*)", "", "block not released: approval required by bash(git:*)|" + approved},
-		{"nothing stricter", []string{add, push}, "bash(git push:*)", "", allowed + "|" + approved},
+		{"the approved call, handed first", []string{push, add}, "", "bash(git push:*)", "block denied by bash(git push:*)|allow allowed by bash(git add:*)", 1},
+		{"the approved call, handed last", []string{add, push}, "", "bash(git push:*)", "allow allowed by bash(git add:*)|block denied by bash(git push:*)", 1},
+		{"the other call, handed first", []string{add, push}, "bash(git push:*)", "bash(git add:*)", "block denied by bash(git add:*)|" + approved, 1},
+		{"the other call, handed last", []string{push, add}, "bash(git push:*)", "bash(git add:*)", approved + "|block denied by bash(git add:*)", 1},
+		{"the other call now asks", []string{add, push}, "bash(git:*)", "", "allow approval required by bash(git:*)|" + approved, 2},
+		{"nothing stricter", []string{add, push}, "bash(git push:*)", "", allowed + "|" + approved, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -319,7 +320,7 @@ func TestAskInRunReadsAgainAfterTheAnswer(t *testing.T) {
 				return agenttool.Answer{Action: agenttool.ActionAccept}, e.SetPolicy(context.Background(), after, "a mode change")
 			})
 			ds := decideAll(t, ctx, e, batch("run_1", tt.commands...))
-			if got := decisions(ds); got != tt.want || asked != 1 {
+			if got := decisions(ds); got != tt.want || asked != tt.asked {
 				t.Errorf("asked %d; decisions %s\nwant %s", asked, got, tt.want)
 			}
 			j.verdicts = slices.DeleteFunc(j.verdicts, func(v Verdict) bool { return v.Grant != "" })
@@ -381,5 +382,46 @@ func TestAskInRunSecondReading(t *testing.T) {
 	}
 	if d := decide(t, asking(context.Background()), e, batch("run_1", "bad")[0]); d.Action != agentturn.Block || d.By != ByPolicy || len(e.reviews) != 0 {
 		t.Errorf("the overruled approval = %+v, %d counts", d, len(e.reviews))
+	}
+}
+
+// The person is asked once about a call and its arguments, however often
+// the rules change: alone in its batch, and when they still ask. Arguments
+// the rules' change rewrote are not those approved: they are asked about.
+func TestAskInRunAsksOnceAboutTheSameArguments(t *testing.T) {
+	for name, tt := range map[string]struct {
+		rewrite string
+		want    []string
+	}{
+		"the same arguments": {`{"command": "git push"}`, []string{`{"command":"git push"}`}},
+		"other arguments":    {`{"command":"git push two"}`, []string{`{"command":"git push"}`, `{"command":"git push two"}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var e *Engine
+			var shown []string
+			j, rewrite := &journal{}, json.RawMessage(nil)
+			ctx := agenttool.ContextWithElicitor(context.Background(), func(ctx context.Context, _ agenttool.Elicitation) (agenttool.Answer, error) {
+				c, _ := agentturn.AskedCallFrom(ctx)
+				shown = append(shown, string(c.Args))
+				rewrite = json.RawMessage(tt.rewrite)
+				if len(shown) > 1 {
+					return agenttool.Answer{Action: agenttool.ActionAccept}, nil
+				}
+				return agenttool.Answer{Action: agenttool.ActionAccept}, e.SetPolicy(context.Background(), waited(t), "a mode change")
+			})
+			e = buildFor(t, waited(t), WithAskInRun(), WithObserver(j.observe), WithHooks(func(context.Context, agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+				return &agentturn.ToolDecision{Args: rewrite}, nil
+			}))
+			d := decide(t, ctx, e, bash("c1", "git push"))
+			if d.Action != agentturn.Allow || d.By != ByHuman || !slices.Equal(shown, tt.want) {
+				t.Errorf("decision = %+v, asked about %q", d, shown)
+			}
+			if len(tt.want) > 1 && string(d.Args) != tt.rewrite {
+				t.Errorf("runs %s", d.Args)
+			}
+			if vs := slices.DeleteFunc(j.all(), func(v Verdict) bool { return v.Grant != "" }); len(vs) != 1 || len(e.asked) != 0 {
+				t.Errorf("verdicts = %+v, %d batches kept", vs, len(e.asked))
+			}
+		})
 	}
 }

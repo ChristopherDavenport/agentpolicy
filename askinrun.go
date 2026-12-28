@@ -34,9 +34,10 @@ import (
 //     refused, naming the call whose answer stopped the turn, when an
 //     answer stops the turn (a refusal with Terminate set).
 //
-// When the rules changed while the person was asked, a call that would run
-// is read again first, as a release reads it: one now denied is blocked,
-// approved or not, and so is a held one they now ask about.
+// When the rules changed while the person was asked, [Engine.Decide] decides
+// a call that would run again: one now denied is blocked, approved or not,
+// an approval stands for the arguments it was given for, and a held call
+// the rules now ask about is asked about, there and then.
 //
 // Nothing is remembered for a call settled this way, and [Engine.Runs]
 // does not grow for it. When the hook's context carries no elicitor,
@@ -68,11 +69,20 @@ type askBatch struct {
 
 // asked is the answer to one question: the decision the answer made,
 // nil when it went unanswered, and the call asked about, by ID and by
-// what the policy asked about it, its subject or else its tool.
+// what the policy asked about it, its subject or else its tool, with the
+// arguments shown and the generation of the rules that asked.
 type asked struct {
 	decision *agentturn.ToolDecision
 	callID   string
-	about    string
+	subject  string
+	args     json.RawMessage
+	gen      uint64
+}
+
+// about reports whether the answer is about the call as a decides it, with
+// args: an approval given under other rules is of what the person was shown.
+func (q asked) about(a active, args json.RawMessage) bool {
+	return q.gen == a.gen || q.decision == nil || q.decision.Action != agentturn.Allow || sameArgs(q.args, args)
 }
 
 // askKey names a batch by its run, its turn and its calls, and not by
@@ -88,51 +98,45 @@ func askKey(info agentturn.ToolCallInfo) string {
 // call is to be decided as without the option: no elicitor, a call the
 // policy blocks or allows outright, or a question nobody answered. v is
 // the call's verdict, out what the hooks gave it, and held whether the
-// batch holds it; v is updated for a call it decides.
-func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict, out agentturn.ToolDecision, held bool) (*agentturn.ToolDecision, bool) {
-	if _, ok := agenttool.ElicitorFrom(ctx); !ok || info.Call == nil {
-		return nil, false
+// batch holds it; v and out are updated for a call it decides.
+func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict, out *agentturn.ToolDecision, held bool) bool {
+	if _, ok := agenttool.ElicitorFrom(ctx); !ok || info.Call == nil || v.Action == agentturn.Block {
+		// A deny stands whatever the person said.
+		return false
 	}
 	self := position(info)
 	key := askKey(info)
-	defer e.decidedInBatch(key, self, len(info.Batch))
-	if v.Action == agentturn.Block {
-		// A deny stands whatever the person said.
-		return nil, false
+	args := info.Args
+	if out.Args != nil {
+		args = out.Args
 	}
-	if ans, ok := e.answerFor(key, self); ok {
+	if ans, ok := e.answerFor(key, self); ok && ans.about(a, args) {
 		// The person answered for this call when the batch was asked
 		// about, whatever its own decision reads now.
-		return answered(v, ans), true
+		answered(v, out, ans)
+		return true
 	}
 	switch {
 	case v.Action == agentturn.Defer:
-		ab := e.askBatchFor(ctx, a, info, key, self, *v, out)
+		ab := e.askBatchFor(ctx, a, info, key, self, *v, *out)
 		e.mu.Lock()
 		ans, wasAsked := ab.answers[self]
 		e.mu.Unlock()
-		if !wasAsked {
+		if !wasAsked || !ans.about(a, args) {
 			// The call was read otherwise when the batch was asked about,
-			// with the tool WithTools names rather than its own: ask now.
-			ans = askCall(ctx, info, *v, out)
+			// with the tool WithTools names rather than its own, or under
+			// other rules: ask now.
+			ans = askCall(ctx, a, info, *v, *out)
 			e.setAnswer(key, self, ans)
 		}
 		if ans.decision == nil {
 			// Nobody answered: the call waits for the run's end.
-			return nil, false
+			return false
 		}
-		if ans.decision.Action == agentturn.Allow {
-			if v.AtBound && ans.decision.By == ByHuman {
-				// They answered, whatever the rules then say.
-				e.ResetReviews(ctx)
-			}
-			if no, stopped := e.stopped(ctx, a, info, v, &out, ans.decision.Args); stopped {
-				return no, no != nil
-			}
-		}
-		return answered(v, ans), true
+		answered(v, out, ans)
+		return true
 	case v.Action == agentturn.Allow && held:
-		ab := e.askBatchFor(ctx, a, info, key, self, *v, out)
+		ab := e.askBatchFor(ctx, a, info, key, self, *v, *out)
 		e.mu.Lock()
 		var stop *asked
 		open := false
@@ -152,63 +156,29 @@ func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCa
 		e.mu.Unlock()
 		if stop != nil {
 			v.Held = true
-			v.Action, v.Rule, v.AllowedBy, v.Hooked, v.Reason = agentturn.Block, nil, nil, false, stoppedReason(stop.callID, stop.about)
-			return &agentturn.ToolDecision{Action: agentturn.Block, Reason: v.Reason, By: ByPolicy, Held: true, Subject: v.Subject}, true
+			v.Action, v.Rule, v.AllowedBy, v.Hooked, v.Reason = agentturn.Block, nil, nil, false, stoppedReason(stop.callID, stop.subject)
+			*out = agentturn.ToolDecision{}
+			return true
 		}
 		if open {
-			return nil, false
-		}
-		if no, stopped := e.stopped(ctx, a, info, v, &out, nil); stopped {
-			return no, no != nil
+			return false
 		}
 		v.Held = true
 		v.Reason = releasedPrefix + v.Reason
-		decided := out
-		decided.Action, decided.Reason, decided.By = agentturn.Allow, v.Reason, v.By
-		decided.Held, decided.Subject = true, v.Subject
-		return &decided, true
+		return true
 	}
-	return nil, false
+	return false
 }
 
-// stopped reads info's call again once the person has answered, as a
-// release does: the rules may have changed while they were asked. args are
-// those an answer runs it with, nil for its own. It reports whether the
-// call may not run, with its refusal, nil when ctx ended and the call is to
-// wait; v and out are updated.
-func (e *Engine) stopped(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict, out *agentturn.ToolDecision, args json.RawMessage) (*agentturn.ToolDecision, bool) {
-	d := deferredCall{info: info, verdict: *v, at: 1, rules: a, scope: GrantScopeFromContext(ctx), inherited: inheritedScopes(ctx)}
-	d.verdict.Held = v.Action == agentturn.Allow
-	if args == nil {
-		args = info.Args
+// answered makes v and out the decision an answer made for the call v is
+// about. The person decided, not a rule: the verdict names no rule and no
+// hook, and keeps the subject the question was about.
+func answered(v *Verdict, out *agentturn.ToolDecision, ans asked) {
+	*out = *ans.decision
+	v.Action, v.By, v.Reason, v.Rule, v.AllowedBy, v.Hooked = out.Action, out.By, out.Reason, nil, nil, false
+	if out.Subject != "" {
+		v.Subject = out.Subject
 	}
-	now, how, err := e.readAgain(ctx, info.RunID, agentturn.PendingCall{Call: info.Call, Tool: info.Tool}, d, args)
-	switch {
-	case err != nil:
-		return nil, true
-	case now.refused != nil:
-		*v = *now.refused
-	case d.verdict.Held && !now.verdict.Held:
-		*v = notReleased(now.verdict)
-	default:
-		if d.verdict.Held && how == readAnew {
-			out.Args = now.args
-		}
-		return nil, false
-	}
-	return &agentturn.ToolDecision{Action: v.Action, Reason: v.Reason, By: v.By, Held: v.Held, Subject: v.Subject}, true
-}
-
-// answered is the decision an answer made for the call v is about,
-// with v set to say so. The person decided, not a rule: the verdict
-// names no rule and no hook, and keeps the subject the question was about.
-func answered(v *Verdict, ans asked) *agentturn.ToolDecision {
-	decided := *ans.decision
-	v.Action, v.By, v.Reason, v.Rule, v.AllowedBy, v.Hooked = decided.Action, decided.By, decided.Reason, nil, nil, false
-	if decided.Subject == "" {
-		decided.Subject = v.Subject
-	}
-	return &decided
 }
 
 // stops reports whether an answer stops the turn: a refusal that ends
@@ -285,7 +255,7 @@ func (e *Engine) askBatchFor(ctx context.Context, a active, info agentturn.ToolC
 		}
 		if i == self {
 			if own.Action == agentturn.Defer {
-				asks[i], answers[i] = true, askCall(ctx, info, own, ownOut)
+				asks[i], answers[i] = true, askCall(ctx, a, info, own, ownOut)
 			}
 			continue
 		}
@@ -295,7 +265,7 @@ func (e *Engine) askBatchFor(ctx context.Context, a active, info agentturn.ToolC
 		case !read:
 			asks[i] = true
 		case r.verdict.Action == agentturn.Defer:
-			asks[i], answers[i] = true, askCall(ctx, sib, r.verdict, r.out)
+			asks[i], answers[i] = true, askCall(ctx, a, sib, r.verdict, r.out)
 		}
 	}
 
@@ -308,16 +278,15 @@ func (e *Engine) askBatchFor(ctx context.Context, a active, info agentturn.ToolC
 // askCall puts one call to the person through agentturn.Ask, with the
 // deferral its verdict makes, and returns the decision the answer
 // made, nil when nobody answered.
-func askCall(ctx context.Context, info agentturn.ToolCallInfo, v Verdict, out agentturn.ToolDecision) asked {
+func askCall(ctx context.Context, a active, info agentturn.ToolCallInfo, v Verdict, out agentturn.ToolDecision) asked {
 	args := info.Args
 	if out.Args != nil {
 		args = out.Args
 	}
-	about := v.Subject
-	if about == "" {
-		about = info.Call.Name
+	got := asked{callID: info.Call.CallID, subject: v.Subject, args: args, gen: a.gen}
+	if got.subject == "" {
+		got.subject = info.Call.Name
 	}
-	got := asked{callID: info.Call.CallID, about: about}
 	deferral := &agentturn.ToolDecision{Action: agentturn.Defer, Reason: v.Reason, By: v.By, Subject: v.Subject, Args: out.Args, Note: out.Note, Terminate: out.Terminate}
 	decided, ok := agentturn.Ask(ctx, agentturn.AskedCall{CallID: info.Call.CallID, Name: info.Call.Name, Args: json.RawMessage(args), Decision: deferral})
 	if ok {

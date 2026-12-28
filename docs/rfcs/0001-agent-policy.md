@@ -612,6 +612,18 @@ preview makes the first three steps alone: it MUST NOT ask a reviewer,
 count toward the denial bound or use up an approval, and nothing is run
 on its word.
 
+A decision may wait, on a person, a reviewer or a hook that asks someone,
+for the call or for another of its batch. When the rules have changed by the
+time a call is decided to run, it MUST be decided again under those of the
+moment, by the comparison a [release](#release) makes. The answers a person
+or a reviewer gave are kept, and neither is asked twice about the same
+arguments. The hooks are called again, so a hook that asks someone asks
+again, and only when the rules did change. A call has one verdict, the last.
+A binding MUST bound the tries, and block past the bound, with a reason that
+says the rules kept changing: `<tool> call was not decided: the rules kept
+changing meanwhile`. A call whose context ended meanwhile is deferred as
+held, not blocked.
+
 ### Hooks
 
 A host's own decision hooks belong inside the engine's decision rather
@@ -736,13 +748,12 @@ too, though the rules of the moment come first: a call they now deny,
 or that is now the person's to answer, is decided so. An answer cut off
 by the end of the decision's context is not kept or counted.
 
-When the rules changed while the reviewer judged, a call it approved is
-decided again first, as in a [release](#release). A call now denied is
-blocked by the policy, and the approval is neither recorded nor counted.
-An approval of a call now allowed or still asked about stands. A call of
-the batch the policy allowed before the reviewer judged another is decided
-again too: one now denied is blocked, and so is one now asked about, with
-`not released: <why it asks>`.
+When the rules changed while the reviewer judged, a call that would run is
+decided again ([Deciding a call](#deciding-a-call)), without asking the
+reviewer about the same arguments twice. A call now denied is blocked by
+the policy, and one now allowed runs by its rule: the approval is then
+neither recorded nor counted. It stands when the policy still asks what the
+reviewer may answer.
 
 The **denial bound** is counted in the run as well, for each
 conversation, by the grant scope of the decision's context. Approvals
@@ -1149,7 +1160,8 @@ stricter:
   reviewer approved when it was decided is released though the rules now
   ask, since they would only ask what was answered already;
 - an approval stands when the call is now allowed or still asked about;
-- a call that cannot be evaluated is denied, as in a decision. That
+- a call that cannot be evaluated is refused, as in a decision, with
+  `The call waited for an answer and did not run. <reason>.` That
   includes a call whose tool the engine cannot find, since nobody reads
   its claim. A context that ended is not a denial: the release returns the
   context's error and no answers.
@@ -1167,15 +1179,14 @@ answers otherwise under the same rules is therefore not seen, until the
 host replaces the policy, by an equal one if need be: a replacement always
 has the waiting calls read again.
 
-The same rule holds wherever a call runs on a decision made before a wait:
-a held or approved call at a release; a call approved, or held beside one,
-when the person is [asked in the run](#asking-in-the-run); a call a reviewer
-approves in the run, and the calls beside it; and a call that was cut off
-and that the policy allowed to run again before a reviewer judged another.
-Three waits are outside it, since the engine is not called after them: a
-nested call the loop itself asks a person about, a call a host's hook
-allowed after asking someone, and the time from a release or a decision to
-the run of the call.
+No call runs on a decision made before a wait without the rules being read
+again: a release reads them for a held or approved call, and for a call
+that was cut off and that the policy allowed to run again before a reviewer
+judged another; a decision reads them after a person, a reviewer or a
+host's hook was waited for ([Deciding a call](#deciding-a-call)). Two waits
+are outside this, since the engine is not called after them: a nested call
+the loop itself asks a person about, and the time from a release or a
+decision to the run of the call.
 
 An approval without arguments is of those the engine last decided the call
 with, and the release MUST name them when the pending call carries others.
@@ -1248,9 +1259,10 @@ modes:
   the turn was stopped by the answer to <call> (<subject or tool>)`
   when an answer stops the turn;
 - when the rules changed while the person was asked, a call that would run
-  is decided again first, as in a release: one now denied is blocked,
-  approved or not, and a held one now asked about is refused with `not
-  released: <why it asks>`.
+  is decided again ([Deciding a call](#deciding-a-call)): one now denied is
+  blocked, approved or not, an approval stands for the arguments it was
+  given for, and a held call now asked about is put to the person there and
+  then.
 
 In the run, only a hook's terminate hint on the asked call stops the
 batch. A person's answer in the run is accept, decline or cancel, with
@@ -1867,10 +1879,11 @@ listed in the changelog as one.
   under are no longer in force or the engine does not remember it, and may
   only be stricter ([Release](#release)). Draft 0.6 released it by its old
   decision, so a held call ran though a rule now denied it or asked about
-  it, and so did an approved call a rule now denied. The same holds for a
-  call decided in the run once the person has answered ([Asking in the
-  run](#asking-in-the-run)) or a reviewer has approved it ([A reviewer in
-  the run](#a-reviewer-in-the-run)). This is a breaking change.
+  it, and so did an approved call a rule now denied. This is a
+  breaking change.
+- A call MUST be decided again when the rules changed while its decision
+  waited on a person, a reviewer or a hook ([Deciding a
+  call](#deciding-a-call)). This is a breaking change.
 - A host MAY reopen a run's end, to show its questions under the rules in
   force ([Release](#release)).
 

@@ -34,12 +34,11 @@ import (
 // again on resume. Only other arguments, a rewrite the first reading did
 // not see, are judged anew. [Engine.Would] never asks.
 //
-// When the rules changed while r judged, a call it approved is read again
-// first, as a release reads it ([Engine.Release]): one they now deny is
-// blocked by the policy, and the approval is neither reported nor counted.
-// One they now allow or ask about runs, as r approved it. A sibling the
-// policy allowed before r judged is read again too, and is blocked when the
-// rules now deny it or ask about it.
+// When the rules changed while r judged, [Engine.Decide] decides a call that
+// would run again, without asking r about the same arguments twice. One they
+// now deny is blocked by the policy, and one they now allow runs by their
+// word: the approval is then neither reported nor counted. It stands when
+// they still ask, unless the ask is now the person's own.
 //
 // What r leaves to the person stays theirs when the run ends waiting:
 // [Engine.Answers] does not put it to a reviewer, after a restart either.
@@ -142,15 +141,17 @@ type settled struct {
 	judgedBy  string
 	atBound   bool
 	terminate bool
+	// counted says a reviewer's approval is on the count.
+	counted bool
 }
 
 // settle settles a call the policy defers without a person being asked:
 // by an approval for one use, or, when the ask is the policy's own to
 // answer (open), by the [WithReviewer] reviewer. v and out are the
 // call's verdict and decision, updated; open is cleared for a call the
-// reviewer left to the person. A call the reviewer approved is read again
-// when a, the rules it was deferred under, changed meanwhile. It reports
-// false when ctx ended first, which says nothing about the call.
+// reviewer left to the person. An approval is kept, and counted once a, the
+// rules it settles the call under, are still in force. It reports false when
+// ctx ended before the reviewer answered, which says nothing about the call.
 func (e *Engine) settle(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict, out *agentturn.ToolDecision, open *bool) bool {
 	if v.Action != agentturn.Defer || info.Call == nil {
 		return true
@@ -178,7 +179,6 @@ func (e *Engine) settle(ctx context.Context, a active, info agentturn.ToolCallIn
 	}
 	if known && s.once {
 		s.args = slices.Clone(info.Args)
-		e.keepSettled(key, s)
 	}
 	atBound := e.reviews[conv] != nil && e.reviews[conv].reached(e.bound)
 	e.mu.Unlock()
@@ -190,18 +190,14 @@ func (e *Engine) settle(ctx context.Context, a active, info agentturn.ToolCallIn
 		if s, known = e.reviewInRun(ctx, conv, info, *v, atBound); !known {
 			return false
 		}
-		if s.action == agentturn.Allow {
-			if no, stopped := e.stopped(ctx, a, info, v, out, nil); stopped {
-				// Overruled: the approval is not kept, reported or counted.
-				*open = false
-				return no != nil
-			}
-			e.count(conv, true)
-		}
-		e.mu.Lock()
-		e.keepSettled(key, s)
-		e.mu.Unlock()
 	}
+	if s.action == agentturn.Allow && !s.once && !s.counted && ctx.Err() == nil && a.same(e.active(ctx)) {
+		e.count(conv, true)
+		s.counted = true
+	}
+	e.mu.Lock()
+	e.keepSettled(key, s)
+	e.mu.Unlock()
 	v.JudgedBy, v.AtBound = s.judgedBy, s.atBound
 	if s.action == agentturn.Defer {
 		addReason(v, s.reason)

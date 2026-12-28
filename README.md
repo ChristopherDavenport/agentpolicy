@@ -160,8 +160,14 @@ force. That can only stop a call. One the rules now deny is refused,
 even when the person approved it. A held one they now ask about is
 refused with text that tells the model to call it again. Under rules
 that did not change, nothing is read again, so a host whose hook now
-answers otherwise calls `SetPolicy`, with the same policy if need be. A
-new engine needs `WithTools` or `WithToolsFor`, or the tool on the
+answers otherwise calls `SetPolicy`, with the same policy if need be.
+
+Call `Release` before every `Resume`, also when no call was held: it is
+what reads the rules again. Resume with the answers of the last `Release`,
+and call it again when time has passed: answers kept from an earlier one
+were made under the rules of that moment.
+
+A new engine needs `WithTools` or `WithToolsFor`, or the tool on the
 pending call: a call whose tool it cannot find is refused. A front that
 shows the questions again after a restart calls `Reopen` first, and
 gives the agent what it returns:

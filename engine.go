@@ -403,7 +403,10 @@ func WithToolsFor(lookup func(ctx context.Context, name string) (agenttool.Tool,
 // sibling's reading is kept for the batch, and is the call's own
 // decision when the loop hands the same call with the same tool, so
 // each hook runs once per call of a batch; a sibling read with no tool,
-// [WithTools] naming none, or another tool, is decided again. Each
+// [WithTools] naming none, or another tool, is decided again, and so is a
+// call that would run when the rules changed while it was decided. A hook
+// that asks someone is then called again, and only then; a hook that calls
+// [Engine.SetPolicy] each time has the call blocked. Each
 // WithHooks adds its hooks after those already given; a nil hook adds
 // nothing.
 func WithHooks(fns ...func(context.Context, agentturn.ToolCallInfo) (*agentturn.ToolDecision, error)) Option {
@@ -624,9 +627,10 @@ type Engine struct {
 	// of a run, by run and then by call, until [Engine.Resumed] reports
 	// it or [Engine.Forget] drops the run.
 	answering map[string]map[string]answeredCall
-	// refusals are those [Engine.Release] gave for the rules in force and no
-	// resumed run has taken yet, the last [keptRefusals].
-	refusals []refusal
+	// refusals are those [Engine.Release] gave for the rules in force, by run
+	// and then by call, until [Engine.Resumed] reads the one resumed with or
+	// [Engine.Forget] drops the run.
+	refusals map[string]map[string][]refusal
 	// asked is what [WithAskInRun] asked about each batch in flight,
 	// by batch key, until the batch's last call is decided.
 	asked map[string]*askBatch
@@ -692,6 +696,7 @@ func Build(p Policy, matchers map[string]ToolMatcher, opts ...Option) (*Engine, 
 		bound:    DefaultDenialBound,
 		confine:  agenttool.ConfinedBy,
 		deferred: make(map[string]map[string]deferredCall),
+		refusals: make(map[string]map[string][]refusal),
 		withheld: make(map[grantKey][]Rule),
 		reviews:  make(map[string]*reviewLog),
 		once:     make(map[string][]*openresponses.FunctionCall),
@@ -1067,6 +1072,17 @@ func (e *Engine) BeforeToolCall() func(context.Context, agentturn.ToolCallInfo) 
 // change made before Decide read the rules, and the same policy and
 // the same call in the same batch always give the same verdict.
 //
+// A decision may wait: on a person ([WithAskInRun]), on a reviewer
+// ([WithReviewer]), or on a hook that asks someone, for the call or for one
+// beside it. When the rules changed meanwhile, by what [Engine.Release] goes
+// by, a call that would run is decided again from the start, so none runs
+// that they now deny. The person and the reviewer are not asked again about
+// the same arguments: their approval stands while the rules still ask what
+// it may answer. The hooks are called again, one that asks someone too. One
+// verdict is reported, the last. After four decisions the rules changed
+// under, the call is blocked: "<tool> call was not decided: the rules kept
+// changing meanwhile". A call decided again as its context ended is held.
+//
 // A nested call, one a tool made with agentturn.Invoke, has a Parent
 // on its info. Its deferral is reported as a verdict, but nothing is
 // remembered for it: the loop settles it inline, with the elicitor on
@@ -1082,6 +1098,63 @@ func (e *Engine) BeforeToolCall() func(context.Context, agentturn.ToolCallInfo) 
 // [ContextWithGrantScope], so a skill one conversation opened does not
 // decide another's calls.
 func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+	var d deferredCall
+	answered := false // a person answered a call the bound sent them
+	for try := 1; ; try++ {
+		next, err := e.decideNow(ctx, info)
+		if try > 1 && ctx.Err() != nil {
+			// That reading says nothing about the call: it waits.
+			d.allowed = strings.TrimPrefix(d.verdict.Reason, releasedPrefix)
+			d.verdict.Action, d.verdict.Held, d.verdict.Reason = agentturn.Defer, true, heldPrefix+d.allowed
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		d = next
+		answered = answered || d.verdict.AtBound && d.verdict.By == ByHuman
+		if d.verdict.Action != agentturn.Allow || d.rules.same(e.active(ctx)) {
+			break
+		}
+		if try == decideTries {
+			v := d.verdict
+			d.decision = agentturn.ToolDecision{}
+			d.verdict = Verdict{RunID: v.RunID, Turn: v.Turn, CallID: v.CallID, Tool: v.Tool, Action: agentturn.Block, Reason: v.Tool + rulesChangingReason, By: ByPolicy, Subject: v.Subject}
+			break
+		}
+	}
+	// Held and Subject travel on the decision, so a front that has only
+	// the run's end tells a held call from the one asked about, and says
+	// which part of the call a question is about, without the engine.
+	v, out := d.verdict, &d.decision
+	out.Action, out.Reason, out.By, out.Held, out.Subject = v.Action, v.Reason, v.By, v.Held, v.Subject
+	if v.Action == agentturn.Defer && info.Parent == "" {
+		e.remember(info.RunID, v.CallID, d)
+	}
+	if e.askInRun && info.Parent == "" {
+		e.decidedInBatch(askKey(info), position(info), len(info.Batch))
+	}
+	if answered {
+		e.ResetReviews(ctx)
+	}
+	// The verdicts of the rule changes made before the rules were read
+	// come first, so a reader takes this decision as made under them.
+	e.waitReported(ctx, d.rules.queued)
+	e.observe(ctx, v)
+	return out, nil
+}
+
+// decideTries is how often a call is decided while the rules change under
+// each decision that would run it.
+const decideTries = 4
+
+const rulesChangingReason = " call was not decided: the rules kept changing meanwhile"
+
+// decideNow is one decision of [Engine.Decide], under the rules of the
+// moment, with its verdict and what the hooks add. It remembers and reports
+// nothing, but the answers of a reviewer and a person are kept, whatever
+// the rules then are, so another decision of the call asks neither again.
+func (e *Engine) decideNow(ctx context.Context, info agentturn.ToolCallInfo) (deferredCall, error) {
 	name, callID := "", ""
 	if info.Call != nil {
 		name, callID = info.Call.Name, info.Call.CallID
@@ -1107,53 +1180,29 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 		var err error
 		out, failed, open, err = e.evaluate(ctx, a, info, &v)
 		if err != nil {
-			return nil, err
+			return deferredCall{}, err
 		}
 		unread = failed && ctx.Err() != nil || !e.settle(ctx, a, info, &v, &out, &open)
-	}
-	d := deferredCall{info: info, args: out.Args, open: open, scope: GrantScopeFromContext(ctx), rules: a, inherited: inheritedScopes(ctx)}
-	if out.Args != nil {
-		// The verdict is about the rewrite, so a reviewer is shown it.
-		d.info.Args = out.Args
 	}
 	var mine *reading
 	if !unread {
 		mine = &reading{tool: info.Tool, args: info.Args, own: true, out: out, verdict: v, failed: failed}
 	}
 	held := e.batchAsks(ctx, a, info, v.Action, unread, mine)
-	if e.reviewer != nil && v.Action == agentturn.Allow && !held {
-		// The rules may have changed while the reviewer judged a sibling.
-		if no, stopped := e.stopped(ctx, a, info, &v, &out, nil); stopped {
-			v.Held, held = false, no == nil // it waits when ctx ended
-		}
+	if e.askInRun && info.Parent == "" && e.askedInRun(ctx, a, info, &v, &out, held) {
+		held = false
 	}
-	if e.askInRun && info.Parent == "" {
-		if decided, ok := e.askedInRun(ctx, a, info, &v, out, held); ok {
-			if v.AtBound && v.By == ByHuman {
-				e.ResetReviews(ctx)
-			}
-			e.waitReported(ctx, a.queued)
-			e.observe(ctx, v)
-			return decided, nil
-		}
+	d := deferredCall{info: info, args: out.Args, open: open, scope: GrantScopeFromContext(ctx), rules: a, inherited: inheritedScopes(ctx)}
+	if out.Args != nil {
+		// The verdict is about the rewrite, so a reviewer is shown it.
+		d.info.Args = out.Args
 	}
 	if held {
 		d.allowed = v.Reason
 		v.Action, v.Held, v.Reason = agentturn.Defer, true, heldPrefix+v.Reason
 	}
-	// Held and Subject travel on the decision, so a front that has only
-	// the run's end tells a held call from the one asked about, and says
-	// which part of the call a question is about, without the engine.
-	out.Action, out.Reason, out.By, out.Held, out.Subject = v.Action, v.Reason, v.By, v.Held, v.Subject
-	if v.Action == agentturn.Defer && info.Parent == "" {
-		d.verdict, d.decision = v, out
-		e.remember(info.RunID, callID, d)
-	}
-	// The verdicts of the rule changes made before the rules were read
-	// come first, so a reader takes this decision as made under them.
-	e.waitReported(ctx, a.queued)
-	e.observe(ctx, v)
-	return &out, nil
+	d.verdict, d.decision = v, out
+	return d, nil
 }
 
 // Would reports what [Engine.Decide] would decide for the call on its

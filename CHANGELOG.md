@@ -19,6 +19,8 @@ versions may break the API.
     answer and did not run. Denied by policy: <reason>. Do not pursue the
     same outcome through a workaround, indirect execution or policy
     circumvention.`;
+  - one that cannot be evaluated is refused too. The model reads `The call
+    waited for an answer and did not run. <reason>.`;
   - a held one now asked about is refused with the reason `not released:
     <why it asks>`. The model reads `The call did not run: it now needs
     approval. Call it again to ask for approval.`;
@@ -31,17 +33,17 @@ versions may break the API.
   claim and no hook is read again. `Resumed` reports each such refusal as a
   block by the policy, with its rule, and with `Held` for a held call. RFC
   0001 draft 0.7, Release.
-- Fixed, breaking: with `WithAskInRun`, the call that made the engine ask
-  the person ran under the rules read before they were asked. It is now
-  read again after the answer, by the same rule: what the rules now deny is
-  blocked, approved or not, and a held call they now ask about is refused,
-  `not released: <why it asks>`.
-- Fixed, breaking: a call the `WithReviewer` reviewer approved ran under the
-  rules read before it was asked. When the rules changed while it judged,
-  the call is read again: one now denied is blocked by the policy, and the
-  approval is neither reported nor counted. Otherwise the approval stands.
-  A call of its batch the policy allowed before is read again too, and is
-  blocked when the rules now deny it or ask about it.
+- Fixed, breaking: a call ran under the rules read before `Decide` waited: on
+  a person with `WithAskInRun`, on the `WithReviewer` reviewer, or on a hook
+  that asks someone, for the call or for one beside it. When the rules
+  changed meanwhile, a call that would run is now decided again. One now
+  denied is blocked, and an approval it had is neither reported nor counted.
+  An approval stands while the rules still ask, and neither the person nor
+  the reviewer is asked twice about the same arguments. A held call they now
+  ask about is asked about there and then. Hooks are called again, and only
+  when the rules did change. After four such decisions the call is blocked:
+  `<tool> call was not decided: the rules kept changing meanwhile`. A hook
+  that calls `SetPolicy` each time therefore has its calls blocked.
 - Fixed, breaking: in `Engine.Answers`, a cut-off call the policy allowed to
   run again ran though the rules changed while the reviewer judged another
   call. It is read again, and refused as a held call is.
