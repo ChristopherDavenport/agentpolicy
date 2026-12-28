@@ -1,6 +1,6 @@
 # RFC 0001: Agent Policy
 
-Status: draft 0.6
+Status: draft 0.7
 Author: Christopher Davenport
 Discussion: to be opened against this repository. The Go module at its
 root is the reference binding. agentturn RFC 0001 is the loop whose
@@ -1098,8 +1098,9 @@ Given a run's end and the host's answers to its asked calls, a release
 returns one answer per pending call in the order the run's end lists
 them, the model's order:
 
-- a pending call the host answered keeps its answer;
-- a held call is approved, with the arguments the hooks gave it,
+- a pending call the host answered keeps its answer, unless it is an
+  approval the rules in force now deny;
+- a held call the rules in force still allow is approved, with the arguments the hooks gave it,
   unless any of the host's answers ends the run, in which case
   it is answered with the output `The call was held for an approval
   and the turn was stopped; the call did not run.`;
@@ -1115,8 +1116,50 @@ releases the call; the release does not repeat it on the answer.
 A call is held when its deferral says so: what the engine remembers of
 it, or the held mark on the decision that deferred it, which the loop
 carries on the run's end and a session reads back from its record, so
-an engine that never saw the run, one started after a restart,
-releases the same end the same way.
+an engine that never saw the run, one started after a restart, knows
+the held calls of the same end.
+
+The rules may change while a call waits: the policy is replaced, a grant
+comes or ends, or the engine is a new one with rules of its own. A
+release MUST then decide again each call it would let run, the held calls
+it releases and the calls the host approved, with the arguments each
+would run with, under the rules and hooks in force and the grant scope
+of the release, without the hold. For a held call these are the model's
+own arguments, which the hooks and the tool's claim rewrite afresh. A
+second decision only makes the first stricter:
+
+- a call now denied is answered by the policy with a refusal that carries
+  the verdict's reason, `The call waited for an answer and did not run.
+  Denied by policy: <reason>. Do not pursue ...`. A deny beats a person's
+  approval;
+- a held call that now asks does not run. Its output is `The call did not
+  run: the rules changed while it waited, and it now needs approval. Call
+  it again to ask for approval.`, and its reason `not released: <why it
+  asks>`. A held call that a reviewer or a person had approved when it
+  was decided was asked about already, and is released;
+- an approval stands when the call is now allowed or still asked about;
+- a call that cannot be evaluated is denied, as in a decision. That
+  includes a call whose tool the engine cannot find, since nobody reads
+  its claim. A context that ended is not a denial: the release returns the
+  context's error and no answers.
+
+For a call that may have run, `The call was cut off before it finished
+and may have run; it was not run again.` stands in place of the words that
+say it did not run. An answer that ends the run refuses the held calls as
+above, whatever the rules now say. An answer with an output is left as
+given, and so is the approval of an undispatched call, which the loop's
+resume puts to the policy. A call the engine remembers, decided under the
+rules that are still in force for its grant scope, is answered as it was
+decided, and no claim and no hook is read again.
+
+A host that shows the questions again after a restart reopens the run's
+end first. Reopening decides the deferred calls again by the same rule,
+runs nothing and records no verdict, and the engine remembers the calls
+from then on. A call that was asked about stays asked about, with its old
+question when the rules would now allow it. A held call stays held, or is
+asked about when the rules now ask. A call now denied is put to nobody: it
+waits as held, with the reason `denied while it waited: <reason>`, and a
+release refuses it, whatever the rules become later.
 
 A release is two phases. Building the answers changes nothing: the
 engine forgets no call and records no verdict, so a resume that does
@@ -1146,7 +1189,9 @@ verdict's reason. A release that approves a call names who allowed it,
 verdict with held set and the same decider, and where the call was
 judged when the engine still knows: allow with the rule that allowed the call and `released: `
 followed by the reason it was allowed, or block with `not released:
-the turn was stopped`. An answer the host gave a held call itself is
+the turn was stopped`. A refusal because the rules changed is a block by
+the policy with the refusal's reason, with held set when the call was
+held; the approval it overrode is not recorded. An answer the host gave a held call itself is
 the host's decision, and records no release.
 
 ### Asking in the run
@@ -1579,7 +1624,7 @@ The root module of this repository is the reference binding.
 | offering tools | `Engine.Removes(tool)`, `Engine.Filter(tools)`, `Engine.ToolProvider(base)` for `agentturn.Config.ToolProvider` |
 | grants | `Engine.Grant`, `Engine.GrantOver`; `Engine.GrantSet` → granted and `[]Refusal{Rule, Reason}`, `Engine.Revoke`, `Engine.Grants`; the scope: `ContextWithGrantScope(ctx, scope)`, `GrantScopeFromContext(ctx)`, `ContextWithInheritedScope(ctx, scope)`, `Engine.GrantsFor(ctx)`, `Engine.RevokeScope(ctx)`; the kind: `GrantKind`, `KindGrant`, `KindGrantOver`, `KindApproveOnce`, `KindActivate`, `KindGrantSet`, `KindRevoke`, `KindRevokeScope`, `KindReplace` |
 | deferred calls | `Engine.Deferred`, `Engine.Runs`, `Engine.Forget` |
-| release | `Engine.Release(ctx, end, answers…)`; `ErrUnanswered`; `Engine.Resumed(ctx, end, answers, next)` with the end the resume returned; `Engine.ForgetAnswers(runID)` |
+| release | `Engine.Release(ctx, end, answers…)`; `ErrUnanswered`; `Engine.Resumed(ctx, end, answers, next)` with the end the resume returned; `Engine.Reopen(ctx, end)`, the end's pending calls under the rules in force; `Engine.ForgetAnswers(runID)` |
 | asking in the run | `WithAskInRun()`, through the elicitor on the hook's context (`agentturn.Ask`); the decider is `agenttool.Answer.By` |
 | approving one call | `Engine.ApproveOnce(ctx, call)` |
 | reviewer in the run | `WithReviewer(r, attended)` |
@@ -1600,7 +1645,8 @@ The root module of this repository is the reference binding.
 Every error the root package makes begins with `agentpolicy:`, and
 the guard and classify packages' with `agentpolicy/guard:` and
 `agentpolicy/classify:`. Two are passed through as given: a hook's
-error from `Decide`, and the context's error from `Answers`. The texts
+error from `Decide`, and the context's error from `Answers`, `Release`
+and `Reopen`. The texts
 the model reads, a reason and an answer's output, are not prefixed.
 
 ### agentskill
@@ -1778,6 +1824,17 @@ when a rule is added or changed, a reason text included, since the
 model reads it; a rule's removal, or a change that makes a conforming
 engine non-conforming, is a breaking change to the module and is
 listed in the changelog as one.
+
+## Changes since 0.6
+
+- A release MUST decide a waiting call again when the rules it waited
+  under are no longer in force or the engine does not remember it, and may
+  only be stricter ([Release](#release)). Draft 0.6 released it by its old
+  decision, so a held call ran though a rule now denied it or asked about
+  it, and so did an approved call a rule now denied. This is a breaking
+  change.
+- A host MAY reopen a run's end, to show its questions under the rules in
+  force ([Release](#release)).
 
 ## Changes since 0.5
 

@@ -331,7 +331,9 @@ func WithConfinement(fn func(ctx context.Context, tool agenttool.Tool, args json
 // read as not asking until its own call is decided. [Engine.Answers]
 // reads it too, for the tool of a call found in a seeded transcript,
 // which the loop does not name: to ask whether a cut-off call may run
-// again, and to tell whose to answer a deferred one is.
+// again, and to tell whose to answer a deferred one is. So do
+// [Engine.Release] and [Engine.Reopen], which read a waiting call's facts
+// claim again and refuse the call when they cannot find its tool.
 //
 // The lookup is given the tool's name alone, so one engine shared by
 // runs whose tool lists differ reads one list for all of them;
@@ -638,9 +640,19 @@ type deferredCall struct {
 	// policy's own ask, which no reviewer left to the person.
 	open bool
 	// scope is the grant scope the call was decided under, and at when it
-	// was remembered, by the engine's stamp.
+	// was remembered, by the engine's stamp: 0 for a call it does not
+	// remember.
 	scope string
 	at    uint64
+	// rules are the rules the call was decided under, and inherited the
+	// scopes it inherited, by which a release tells whether they are still
+	// in force ([Engine.inForce]). decision is what the hook returned.
+	rules     active
+	inherited []string
+	decision  agentturn.ToolDecision
+	// refused is why the rules denied a call [Engine.Reopen] read. It may
+	// have been asked about, so no later rule releases it.
+	refused string
 }
 
 // Who a decision names as its decider, in the session format's words.
@@ -883,15 +895,16 @@ func (e *Engine) Policy() Policy {
 // later, and so does a server glob in the allow list, "mcp__gh__*",
 // where any other allow rule needs the tool's own name.
 //
-// The policy in force changes for the next call decided, not for the
-// calls already decided: a run that ended on an ask is answered under
-// the rules that deferred it, and a batch being decided as the policy
-// changes can see both, so a product that must not straddle one
-// replaces the policy between turns. The rules [Engine.Grant] and
-// [Engine.GrantOver] added are part of the policy replaced, so they end
-// with it: a product that keeps an "always allow" puts it into p, as it
-// persists one into its settings. The scoped grants [Engine.GrantSet]
-// activated, the deferred calls and the review log are untouched.
+// The policy in force changes for the next call decided. A batch being
+// decided as the policy changes can see both, so a product that must not
+// straddle one replaces the policy between turns. The calls a run left
+// waiting are read again when [Engine.Release] answers them: a policy
+// that denies one, or asks about one that was only held, stops it. The
+// rules [Engine.Grant] and [Engine.GrantOver] added are part of the policy
+// replaced, so they end with it: a product that keeps an "always allow"
+// puts it into p, as it persists one into its settings. The scoped grants
+// [Engine.GrantSet] activated, the deferred calls and the review log are
+// untouched.
 //
 // The replacement is journaled through the observer as a rule change,
 // as [Engine.Grant] journals one, so a reader of the record takes the
@@ -1088,7 +1101,7 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 		}
 		unread = failed && ctx.Err() != nil || !e.settle(ctx, info, &v, &out, &open)
 	}
-	d := deferredCall{info: info, args: out.Args, open: open, scope: GrantScopeFromContext(ctx)}
+	d := deferredCall{info: info, args: out.Args, open: open, scope: GrantScopeFromContext(ctx), rules: a, inherited: inheritedScopes(ctx)}
 	if out.Args != nil {
 		// The verdict is about the rewrite, so a reviewer is shown it.
 		d.info.Args = out.Args
@@ -1112,18 +1125,18 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 		d.allowed = v.Reason
 		v.Action, v.Held, v.Reason = agentturn.Defer, true, heldPrefix+v.Reason
 	}
+	// Held and Subject travel on the decision, so a front that has only
+	// the run's end tells a held call from the one asked about, and says
+	// which part of the call a question is about, without the engine.
+	out.Action, out.Reason, out.By, out.Held, out.Subject = v.Action, v.Reason, v.By, v.Held, v.Subject
 	if v.Action == agentturn.Defer && info.Parent == "" {
-		d.verdict = v
+		d.verdict, d.decision = v, out
 		e.remember(info.RunID, callID, d)
 	}
 	// The verdicts of the rule changes made before the rules were read
 	// come first, so a reader takes this decision as made under them.
 	e.waitReported(ctx, a.queued)
 	e.observe(ctx, v)
-	// Held and Subject travel on the decision, so a front that has only
-	// the run's end tells a held call from the one asked about, and says
-	// which part of the call a question is about, without the engine.
-	out.Action, out.Reason, out.By, out.Held, out.Subject = v.Action, v.Reason, v.By, v.Held, v.Subject
 	return &out, nil
 }
 

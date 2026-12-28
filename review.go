@@ -318,6 +318,10 @@ func cleanReason(reason string) string {
 // not answer is [ErrUnanswered], returned with the answers and joined
 // with [ErrDenialBound] when both hold.
 //
+// The release decides again as Release does: a call r approves that the
+// rules in force now deny is refused, by the policy, and r's approval of it
+// is neither reported nor counted.
+//
 // Like Release, Answers changes nothing the run's resume decides: it
 // keeps each verdict it reached for a call, the reviewer's included,
 // until [Engine.Resumed] reports it, once the resumed run has taken the
@@ -338,10 +342,10 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 	if r == nil {
 		return nil, errors.New("agentpolicy: no reviewer")
 	}
-	if agentturn.RunIDFromContext(ctx) == "" {
-		// The lookup WithToolsFor names answers for the ended run.
-		ctx = agentturn.ContextWithRunID(ctx, end.RunID)
-	}
+	ctx = inRun(ctx, end.RunID)
+	// settled names the approvals the engine gave a call it decided here,
+	// or under the rules of now, which the release does not decide again.
+	settled := make(map[string]bool)
 	answers := make([]agentturn.Answer, 0, len(end.Pending))
 	var (
 		outcomes []bool
@@ -369,6 +373,7 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 				continue
 			}
 			answers = append(answers, kept.answer)
+			settled[call.CallID] = !kept.reviewed
 			if kept.reviewed {
 				outcomes = append(outcomes, kept.verdict.Action == agentturn.Allow)
 			}
@@ -390,6 +395,7 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 			ans, cv, ask := e.cutOff(ctx, end.RunID, p)
 			if ask == nil {
 				answers = append(answers, ans)
+				settled[call.CallID] = true
 				e.keepAnswer(end.RunID, answeredCall{answer: ans, verdict: cv, gen: gen})
 				continue
 			}
@@ -457,7 +463,10 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		// The held calls wait for the person's answer too.
 		err = fmt.Errorf("%w: %s", ErrUnanswered, strings.Join(left, ", "))
 	} else {
-		answers, err = e.release(ctx, end, stop, answers...)
+		if answers, err = e.release(ctx, end, stop, settled, answers...); answers == nil {
+			// The context ended while a call was read again.
+			return nil, err
+		}
 	}
 	switch {
 	case bounded && err != nil:
@@ -726,8 +735,8 @@ func decodeNumbers(raw json.RawMessage) (any, error) {
 
 // recall returns what the engine remembers of a deferred call of the
 // run, or else what the pending call says of it, reporting false. A call
-// the engine does not remember, one deferred before a restart, carries the loop's own record of a rewrite on
-// PendingCall.Args, and its verdict is the one its decision carries,
+// the engine does not remember, one deferred before a restart, carries the
+// loop's own record of a rewrite on PendingCall.Args, and its verdict is the one its decision carries,
 // PendingCall.Decision, which agentturn/session reads back from the
 // record: the rule's reason, the subject, and whether the call was
 // only held beside an asked one.
@@ -749,7 +758,16 @@ func (e *Engine) recall(runID string, p agentturn.PendingCall) (deferredCall, bo
 			v.By = d.By
 		}
 	}
-	return deferredCall{info: agentturn.ToolCallInfo{RunID: runID, Call: call, Args: args}, verdict: v, args: p.Args}, false
+	d := deferredCall{info: agentturn.ToolCallInfo{RunID: runID, Call: call, Args: args}, verdict: v, args: p.Args}
+	if v.Held {
+		// The rule, the confinement and where it was judged were the
+		// engine's and are not on the decision.
+		d.allowed = strings.TrimPrefix(v.Reason, heldPrefix)
+		if why, ok := strings.CutPrefix(v.Reason, deniedPrefix); ok {
+			d.refused = why
+		}
+	}
+	return d, false
 }
 
 // openAgain reports whether a deferred call the engine no longer keeps is

@@ -313,6 +313,10 @@ func (e *Engine) Deferred(runID, callID string) (Verdict, bool)
 // cannot answer is ErrUnanswered, which names it.
 func (e *Engine) Release(ctx context.Context, end *agentturn.RunEnd, answers ...agentturn.Answer) ([]agentturn.Answer, error)
 
+// Reopen returns the pending calls of an end under the rules in force,
+// for a front that shows the questions again after a restart.
+func (e *Engine) Reopen(ctx context.Context, end *agentturn.RunEnd) ([]agentturn.PendingCall, error)
+
 // Forget drops what a run that ended another way left behind, and Runs
 // reports the runs still holding deferred calls.
 func (e *Engine) Forget(runID string)
@@ -326,6 +330,12 @@ one refusal. An answer built with `agentturn.Refuse` ends the turn
 instead, and then the held calls are refused with text that says so,
 since the user said stop before anything ran. A front shows the held
 calls beside the ask, since they run on any answer but a stop.
+
+When the rules changed while the calls waited, `Release` decides each call
+it would run again, and the second decision only makes the first stricter:
+a deny refuses the call, approved or not, and an ask refuses a held one,
+with text that tells the model to call it again. An engine built after a
+restart remembers no call, so it decides them all again.
 
 One engine serves every agent of a product, because the policy is the
 product's and not a loop's. What the engine defers is therefore keyed

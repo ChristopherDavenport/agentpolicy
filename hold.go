@@ -142,10 +142,37 @@ const heldPrefix = "held for approval: "
 // what the engine remembers of it in this process, or else
 // agentturn.PendingCall.Decision with Held set, which the loop carries
 // on the run's end and agentturn/session reads back from the record.
-// So an end read back after a restart, or over a wire, is released
-// as the one the engine saw, and the arguments a hook rewrote the
-// call to travel as the pending call's Args, which Resume runs an
-// approval with.
+//
+// The rules may have changed while the calls waited: [Engine.SetPolicy], a
+// grant or a revocation came, or this engine is a new one, given an end
+// read back after a restart or over a wire. A call that would run is then
+// decided again, under the rules and the hooks of now and the grant scope
+// of ctx, with no hold. That can only stop a call:
+//
+//   - one the rules now deny is refused, by the policy, with the verdict's
+//     reason, held or approved: a deny beats a person's approval;
+//   - a held one the rules now ask about is refused, with text that says
+//     that calling it again asks for approval and the reason "not released:
+//     <why it asks>". One a person or a reviewer approved when it was
+//     decided was asked about already, and is released;
+//   - an approval of any other call stands, as given;
+//   - a held one still allowed is released, with the arguments the new
+//     decision gives it, read from the model's own: a rewrite made in
+//     another process may not hold in this one.
+//
+// A call that cannot be evaluated is refused as denied, a hook that fails
+// and a tool that cannot be found included: without its tool, the pending
+// call's or the one [WithTools] names, nothing reads its facts claim. When
+// ctx ends meanwhile, Release returns its error and no answers. A call the
+// engine remembers, under rules that still hold for its grant scope, is
+// answered as it was decided, and neither its claim nor a hook is asked
+// again. An approval of a call pending as agentturn.PendingUndispatched is
+// left alone, since Resume puts the call to BeforeToolCall. An answer with
+// an output is always left as given.
+//
+// An approval without arguments is decided on those the pending call
+// carries, since they are what Resume runs. To show the questions again
+// after a restart, see [Engine.Reopen].
 //
 // An answer the host builds that is not the person's must say whose it is,
 // agentturn.Answer.WithBy with [ByAgent] or [ByPolicy]: one by nobody is
@@ -167,16 +194,19 @@ const heldPrefix = "held for approval: "
 // the engine never saw, or when it releases before every asked call is
 // answered; the front answers the missing call and releases again.
 func (e *Engine) Release(ctx context.Context, end *agentturn.RunEnd, answers ...agentturn.Answer) ([]agentturn.Answer, error) {
-	return e.release(ctx, end, "", answers...)
+	return e.release(ctx, end, "", nil, answers...)
 }
 
 // release is Release, with the reason the held calls are refused for
 // when an answer stops the turn given as stop, or else naming the call
-// whose answer stopped it.
-func (e *Engine) release(_ context.Context, end *agentturn.RunEnd, stop string, answers ...agentturn.Answer) ([]agentturn.Answer, error) {
+// whose answer stopped it, and with settled naming the approvals that are
+// the policy's of this moment, which are not read again. It returns no
+// answers only with the error of a ctx that ended while a call was read.
+func (e *Engine) release(ctx context.Context, end *agentturn.RunEnd, stop string, settled map[string]bool, answers ...agentturn.Answer) ([]agentturn.Answer, error) {
 	if end == nil {
 		return answers, nil
 	}
+	ctx = inRun(ctx, end.RunID)
 	given := make(map[string]int, len(answers))
 	stopped, stopper := false, ""
 	for i, a := range answers {
@@ -199,7 +229,14 @@ func (e *Engine) release(_ context.Context, end *agentturn.RunEnd, stop string, 
 		id := p.Call.CallID
 		if i, ok := given[id]; ok {
 			if !placed[id] {
-				out = append(out, answers[i])
+				ans := answers[i]
+				if ans.Output == nil && !settled[id] {
+					var err error
+					if ans, err = e.approval(ctx, end.RunID, p, ans); err != nil {
+						return nil, err
+					}
+				}
+				out = append(out, ans)
 				placed[id] = true
 			}
 			continue
@@ -218,14 +255,11 @@ func (e *Engine) release(_ context.Context, end *agentturn.RunEnd, stop string, 
 			out = append(out, agentturn.Output(openresponses.NewFunctionCallOutput(id, heldStoppedText)).WithBy(ByPolicy).WithReason(stopReason))
 			continue
 		}
-		ans := agentturn.Approve(id)
-		if d.args != nil {
-			ans = agentturn.ApproveWith(id, d.args)
+		ans, err := e.releaseHeld(ctx, end.RunID, p, d)
+		if err != nil {
+			return nil, err
 		}
-		// A hook's note on the call is the decision's, which the loop
-		// says itself when the approval releases the call; on the
-		// answer it would be said twice.
-		out = append(out, ans.WithBy(d.decider()).WithReason(releasedPrefix+d.allowed))
+		out = append(out, ans)
 	}
 	for _, a := range answers {
 		if !placed[a.CallID] {
@@ -290,8 +324,11 @@ func about(end *agentturn.RunEnd, callID string) string {
 // policy as its decider, or that is the approval [Engine.Release] built,
 // by whoever allowed the call and with its reason; any other answer the
 // front gave a held call reports nothing, since the front's own decision
-// is its record. A person's answer, one by [ByHuman] or by nobody, which
-// agentturn takes for the user's, to a call the [DenialBound] sent them
+// is its record. A refusal Release gave because the rules changed is
+// reported as the policy's Block, with Held set for a held call and with no
+// rule, which its reason names; the approval it overrode is not reported.
+// A person's answer, one by [ByHuman] or by nobody, which agentturn takes
+// for the user's, to a call the [DenialBound] sent them
 // ([Verdict.AtBound]) starts the conversation's count again; an answer by
 // any other word does not.
 //
@@ -342,7 +379,15 @@ func (e *Engine) Resumed(ctx context.Context, end *agentturn.RunEnd, answers []a
 		// count again. An answer by nobody is the user's, as agentturn
 		// reads one; the engine builds none.
 		atBound = atBound || d.verdict.AtBound && (a.By == ByHuman || a.By == "")
-		if r, ok := e.takeAnswered(end.RunID, a.CallID); ok {
+		r, answered := e.takeAnswered(end.RunID, a.CallID)
+		if ruledOut(p, a) && !(answered && sameAnswer(r.answer, a)) {
+			// The rules refused the call when it was to run, whoever
+			// approved it. Answers refuses a cut-off call in the same words,
+			// and keeps the verdict.
+			report = append(report, Verdict{RunID: end.RunID, Turn: d.info.Turn, CallID: a.CallID, Tool: p.Call.Name, Action: agentturn.Block, Held: held, By: a.By, Reason: a.Reason})
+			continue
+		}
+		if answered {
 			// The verdict is the answer Answers gave; resumed with
 			// another, the front decided, and its decision is its record.
 			if !r.left && sameAnswer(r.answer, a) {
@@ -459,22 +504,6 @@ func (d deferredCall) decider() string {
 // A call the engine remembers as asked is not held, whatever a
 // decision says.
 func (e *Engine) heldCall(runID string, p agentturn.PendingCall) (deferredCall, bool) {
-	e.mu.Lock()
-	d, known := e.deferred[runID][p.Call.CallID]
-	e.mu.Unlock()
-	if known {
-		return d, d.verdict.Held
-	}
-	dec := p.Decision
-	if dec == nil || !dec.Held || dec.Action != agentturn.Defer {
-		return deferredCall{}, false
-	}
-	// What the recorded decision says, its reason and subject, is what
-	// is known of the verdict after a restart; the rule, the
-	// confinement and where it was judged were the engine's and are not on
-	// the decision.
-	return deferredCall{
-		verdict: Verdict{Held: true, Action: agentturn.Defer, Reason: dec.Reason, Subject: dec.Subject, By: dec.By},
-		allowed: strings.TrimPrefix(dec.Reason, heldPrefix),
-	}, true
+	d, _ := e.recall(runID, p)
+	return d, d.verdict.Held
 }
