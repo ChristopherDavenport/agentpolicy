@@ -34,6 +34,10 @@ import (
 //     refused, naming the call whose answer stopped the turn, when an
 //     answer stops the turn (a refusal with Terminate set).
 //
+// When the rules changed while the person was asked, a call that would run
+// is read again first, as a release reads it: one now denied is blocked,
+// approved or not, and so is a held one they now ask about.
+//
 // Nothing is remembered for a call settled this way, and [Engine.Runs]
 // does not grow for it. When the hook's context carries no elicitor,
 // or a question is cancelled or cannot be asked, the call is deferred
@@ -117,6 +121,15 @@ func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCa
 			// Nobody answered: the call waits for the run's end.
 			return nil, false
 		}
+		if ans.decision.Action == agentturn.Allow {
+			if v.AtBound && ans.decision.By == ByHuman {
+				// They answered, whatever the rules then say.
+				e.ResetReviews(ctx)
+			}
+			if no, stopped := e.stopped(ctx, a, info, v, &out, ans.decision.Args); stopped {
+				return no, no != nil
+			}
+		}
 		return answered(v, ans), true
 	case v.Action == agentturn.Allow && held:
 		ab := e.askBatchFor(ctx, a, info, key, self, *v, out)
@@ -145,6 +158,9 @@ func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCa
 		if open {
 			return nil, false
 		}
+		if no, stopped := e.stopped(ctx, a, info, v, &out, nil); stopped {
+			return no, no != nil
+		}
 		v.Held = true
 		v.Reason = releasedPrefix + v.Reason
 		decided := out
@@ -153,6 +169,34 @@ func (e *Engine) askedInRun(ctx context.Context, a active, info agentturn.ToolCa
 		return &decided, true
 	}
 	return nil, false
+}
+
+// stopped reads info's call again once the person has answered, as a
+// release does: the rules may have changed while they were asked. args are
+// those an answer runs it with, nil for its own. It reports whether the
+// call may not run, with its refusal, nil when ctx ended and the call is to
+// wait; v and out are updated.
+func (e *Engine) stopped(ctx context.Context, a active, info agentturn.ToolCallInfo, v *Verdict, out *agentturn.ToolDecision, args json.RawMessage) (*agentturn.ToolDecision, bool) {
+	d := deferredCall{info: info, verdict: *v, at: 1, rules: a, scope: GrantScopeFromContext(ctx), inherited: inheritedScopes(ctx)}
+	d.verdict.Held = v.Action == agentturn.Allow
+	if args == nil {
+		args = info.Args
+	}
+	now, how, err := e.readAgain(ctx, info.RunID, agentturn.PendingCall{Call: info.Call, Tool: info.Tool}, d, args)
+	switch {
+	case err != nil:
+		return nil, true
+	case now.refused != nil:
+		*v = *now.refused
+	case d.verdict.Held && !now.verdict.Held:
+		*v = notReleased(now.verdict)
+	default:
+		if d.verdict.Held && how == readAnew {
+			out.Args = now.args
+		}
+		return nil, false
+	}
+	return &agentturn.ToolDecision{Action: v.Action, Reason: v.Reason, By: v.By, Held: v.Held, Subject: v.Subject}, true
 }
 
 // answered is the decision an answer made for the call v is about,

@@ -1123,20 +1123,23 @@ The rules may change while a call waits: the policy is replaced, a grant
 comes or ends, or the engine is a new one with rules of its own. A
 release MUST then decide again each call it would let run, the held calls
 it releases and the calls the host approved, with the arguments each
-would run with, under the rules and hooks in force and the grant scope
-of the release, without the hold. For a held call these are the model's
-own arguments, which the hooks and the tool's claim rewrite afresh. A
-second decision only makes the first stricter:
+would run with, under the rules and hooks in force, without the hold. A
+call the engine remembers is decided in the grant scope it was decided in
+the first time, with those it inherited, whatever scope the release
+carries; one it does not remember takes the scope of the release. For a
+held call the arguments are the model's own, which the hooks and the
+tool's claim rewrite afresh. A second decision only makes the first
+stricter:
 
 - a call now denied is answered by the policy with a refusal that carries
   the verdict's reason, `The call waited for an answer and did not run.
   Denied by policy: <reason>. Do not pursue ...`. A deny beats a person's
   approval;
 - a held call that now asks does not run. Its output is `The call did not
-  run: the rules changed while it waited, and it now needs approval. Call
-  it again to ask for approval.`, and its reason `not released: <why it
-  asks>`. A held call that a reviewer or a person had approved when it
-  was decided was asked about already, and is released;
+  run: it now needs approval. Call it again to ask for approval.`, and its
+  reason `not released: <why it asks>`. A held call that a person or a
+  reviewer approved when it was decided is released though the rules now
+  ask, since they would only ask what was answered already;
 - an approval stands when the call is now allowed or still asked about;
 - a call that cannot be evaluated is denied, as in a decision. That
   includes a call whose tool the engine cannot find, since nobody reads
@@ -1145,12 +1148,19 @@ second decision only makes the first stricter:
 
 For a call that may have run, `The call was cut off before it finished
 and may have run; it was not run again.` stands in place of the words that
-say it did not run. An answer that ends the run refuses the held calls as
+say it did not run, before `It now needs approval. Call it again to ask for
+approval.` too. An answer that ends the run refuses the held calls as
 above, whatever the rules now say. An answer with an output is left as
 given, and so is the approval of an undispatched call, which the loop's
 resume puts to the policy. A call the engine remembers, decided under the
 rules that are still in force for its grant scope, is answered as it was
-decided, and no claim and no hook is read again.
+decided, and no claim and no hook is read again. A hook or a claim that
+answers otherwise under the same rules is therefore not seen, until the
+host replaces the policy, by an equal one if need be: a replacement always
+has the waiting calls read again.
+
+An approval without arguments is of those the engine last decided the call
+with, and the release MUST name them when the pending call carries others.
 
 A host that shows the questions again after a restart reopens the run's
 end first. Reopening decides the deferred calls again by the same rule,
@@ -1159,7 +1169,9 @@ from then on. A call that was asked about stays asked about, with its old
 question when the rules would now allow it. A held call stays held, or is
 asked about when the rules now ask. A call now denied is put to nobody: it
 waits as held, with the reason `denied while it waited: <reason>`, and a
-release refuses it, whatever the rules become later.
+release refuses it, whatever the rules become later. A call that cannot be
+evaluated yet, its tool not known or a hook failing, stays as it was and
+is not remembered: the release decides it.
 
 A release is two phases. Building the answers changes nothing: the
 engine forgets no call and records no verdict, so a resume that does
@@ -1184,15 +1196,17 @@ bound stops the turn, the held calls' reason names the bound.
 Every answer the engine builds names its decider and carries its
 verdict's reason. A release that approves a call names who allowed it,
 `agent` or `human` when a reviewer's or a person's word in the run did
-([Settle](#deciding-a-call)) or an answering hook names one of them, and
-`policy` otherwise; one that refuses names `policy`. Every release is a
-verdict with held set and the same decider, and where the call was
-judged when the engine still knows: allow with the rule that allowed the call and `released: `
-followed by the reason it was allowed, or block with `not released:
-the turn was stopped`. A refusal because the rules changed is a block by
-the policy with the refusal's reason, with held set when the call was
-held; the approval it overrode is not recorded. An answer the host gave a held call itself is
-the host's decision, and records no release.
+([Settle](#deciding-a-call)) or an answering hook names one of them,
+and `policy` otherwise; one that refuses names `policy`. Every release
+is a verdict with held set and the same decider, and where the call
+was judged when the engine still knows: allow with the rule that
+allowed the call and `released: ` followed by the reason it was
+allowed, or block with `not released: the turn was stopped`. A refusal
+because the rules changed is a block by the policy with the refusal's
+reason and the rule that made it, with held set when the call was
+held; the approval it overrode is not recorded. An answer the host
+gave a held call itself is the host's decision, and records no
+release.
 
 ### Asking in the run
 
@@ -1214,7 +1228,11 @@ modes:
 - a call the policy allowed and the batch held is released once every
   asked call of its batch is answered, and refused with `not released:
   the turn was stopped by the answer to <call> (<subject or tool>)`
-  when an answer stops the turn.
+  when an answer stops the turn;
+- when the rules changed while the person was asked, a call that would run
+  is decided again first, as in a release: one now denied is blocked,
+  approved or not, and a held one now asked about is refused with `not
+  released: <why it asks>`.
 
 In the run, only a hook's terminate hint on the asked call stops the
 batch. A person's answer in the run is accept, decline or cancel, with
@@ -1831,8 +1849,9 @@ listed in the changelog as one.
   under are no longer in force or the engine does not remember it, and may
   only be stricter ([Release](#release)). Draft 0.6 released it by its old
   decision, so a held call ran though a rule now denied it or asked about
-  it, and so did an approved call a rule now denied. This is a breaking
-  change.
+  it, and so did an approved call a rule now denied. The same holds for a
+  call decided in the run once the person has answered ([Asking in the
+  run](#asking-in-the-run)). This is a breaking change.
 - A host MAY reopen a run's end, to show its questions under the rules in
   force ([Release](#release)).
 

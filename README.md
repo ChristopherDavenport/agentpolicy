@@ -155,14 +155,16 @@ the record, so an engine built after a restart knows the held calls too.
 
 The rules may change while the batch waits: `SetPolicy`, a grant that
 came or ended, or a new engine after a restart. `Release` then decides
-each call it would run again, held or approved, under the rules in force.
-That can only stop a call. One the rules now deny is refused, even when
-the person approved it. A held one they now ask about is refused with text
-that tells the model to call it again. Under rules that did not change,
-nothing is read again. A new engine needs `WithTools` or `WithToolsFor`,
-or the tool on the pending call: a call whose tool it cannot find is
-refused. A front that shows the questions again after a restart calls
-`Reopen` first, and gives the agent what it returns:
+each call it would run again, held or approved, under the rules in
+force. That can only stop a call. One the rules now deny is refused,
+even when the person approved it. A held one they now ask about is
+refused with text that tells the model to call it again. Under rules
+that did not change, nothing is read again, so a host whose hook now
+answers otherwise calls `SetPolicy`, with the same policy if need be. A
+new engine needs `WithTools` or `WithToolsFor`, or the tool on the
+pending call: a call whose tool it cannot find is refused. A front that
+shows the questions again after a restart calls `Reopen` first, and
+gives the agent what it returns:
 
 ```go
 pending, err := eng.Reopen(ctx, end) // each call's question under the rules in force

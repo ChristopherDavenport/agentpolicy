@@ -10,26 +10,37 @@ versions may break the API.
 - Fixed, breaking: a call that waited for an answer ran under rules that
   had changed meanwhile. When `SetPolicy`, a grant or a revocation changed them, or a
   new engine after a restart is given the end, `Engine.Release` and the
-  release in `Engine.Answers` now decide again, under the rules in force
-  and the grant scope of the context, each held call they would release and
-  each approval they are given. This only stops calls:
+  release in `Engine.Answers` now decide again, under the rules in force,
+  each held call they would release and each approval they are given, in the
+  grant scope the call was decided in, or the context's for a call the
+  engine does not remember. This only stops calls:
   - one now denied is refused, by the policy, with the verdict's reason,
     even when a person approved it. The model reads `The call waited for an
     answer and did not run. Denied by policy: <reason>. Do not pursue the
     same outcome through a workaround, indirect execution or policy
     circumvention.`;
   - a held one now asked about is refused with the reason `not released:
-    <why it asks>`. The model reads `The call did not run: the rules changed
-    while it waited, and it now needs approval. Call it again to ask for
-    approval.`;
+    <why it asks>`. The model reads `The call did not run: it now needs
+    approval. Call it again to ask for approval.`;
   - for a call that may have run, `The call was cut off before it finished
     and may have run; it was not run again.` stands in place of the words
-    that say it did not.
+    that say it did not, and `It now needs approval. Call it again to ask
+    for approval.` follows it for a held one now asked about.
 
   Under rules that did not change, for a call the engine remembers, no
   claim and no hook is read again. `Resumed` reports each such refusal as a
-  block by the policy, with `Held` for a held call. RFC 0001 draft 0.7,
-  Release.
+  block by the policy, with its rule, and with `Held` for a held call. RFC
+  0001 draft 0.7, Release.
+- Fixed, breaking: with `WithAskInRun`, the call that made the engine ask
+  the person ran under the rules read before they were asked. It is now
+  read again after the answer, by the same rule: what the rules now deny is
+  blocked, approved or not, and a held call they now ask about is refused,
+  `not released: <why it asks>`.
+- Changed: `SetPolicy` has the waiting calls read again even when it sets
+  the same rules. A host whose hook or claim now answers otherwise calls it
+  to say so.
+- Changed: an approval without arguments names the arguments the engine
+  decided when the pending call carries others.
 - Changed: a new engine releases a held call with the arguments its own
   hooks and the tool's claim give, from the model's, and no longer with the
   rewrite on the record.
@@ -41,11 +52,12 @@ versions may break the API.
 - Changed: `Release` returns the context's error and no answers when the
   context ends while it decides a call again.
 - Added: `Engine.Reopen(ctx, end)`, for a front that shows the questions
-  again after a restart. It returns the end's pending calls with the `Args`
-  and the `Decision` the rules in force give them, and the engine remembers
-  them. An asked call stays asked. A held one stays held or is asked about.
-  One now denied waits as held, `denied while it waited: <reason>`, and
-  `Release` refuses it. The front gives the result to `Agent.SetPending`.
+  again after a restart. It returns the end's pending calls with the
+  `Args` and the `Decision` the rules in force give them, and the engine
+  remembers them. An asked call stays asked. A held one stays held or is
+  asked about. One now denied waits as held, `denied while it waited:
+  <reason>`, and `Release` refuses it. One that cannot be evaluated yet
+  stays as it was. The front gives the result to `Agent.SetPending`.
 - Changed: RFC 0001 is draft 0.7, with a "Changes since 0.6" section.
 
 ## v0.0.23 - 2026-12-27

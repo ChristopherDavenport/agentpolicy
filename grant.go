@@ -432,6 +432,8 @@ type active struct {
 	// taken; the batch cache is keyed on both.
 	scope string
 	gen   uint64
+	// replaced is the engine's count of SetPolicy calls then.
+	replaced uint64
 	// queued is the engine's count of rule-change verdicts queued when
 	// the snapshot was taken: a decision under it is reported after
 	// them.
@@ -452,7 +454,7 @@ func (e *Engine) active(ctx context.Context) active {
 func (e *Engine) activeScope(scope string, inherited ...string) active {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	a := active{policy: e.policy, scope: strings.Join(append([]string{scope}, inherited...), "\x00"), gen: e.gen, queued: e.queued}
+	a := active{policy: e.policy, scope: strings.Join(append([]string{scope}, inherited...), "\x00"), gen: e.gen, replaced: e.replaced, queued: e.queued}
 	if len(e.grants) == 0 {
 		return a
 	}

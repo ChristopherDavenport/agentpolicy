@@ -574,6 +574,9 @@ type Engine struct {
 	grants   []grant
 	withheld map[grantKey][]Rule
 	gen      uint64
+	// replaced counts the SetPolicy calls alone: a host may make one with
+	// the same rules to have the waiting calls read again.
+	replaced uint64
 	// journal holds the verdicts of rule changes not yet reported, in
 	// the order the changes took effect: each is queued under the lock
 	// that made its change, and draining says a caller is reporting
@@ -621,6 +624,9 @@ type Engine struct {
 	// of a run, by run and then by call, until [Engine.Resumed] reports
 	// it or [Engine.Forget] drops the run.
 	answering map[string]map[string]answeredCall
+	// refusals are those [Engine.Release] gave for the rules in force and no
+	// resumed run has taken yet, the last [keptRefusals].
+	refusals []refusal
 	// asked is what [WithAskInRun] asked about each batch in flight,
 	// by batch key, until the batch's last call is decided.
 	asked map[string]*askBatch
@@ -650,9 +656,10 @@ type deferredCall struct {
 	rules     active
 	inherited []string
 	decision  agentturn.ToolDecision
-	// refused is why the rules denied a call [Engine.Reopen] read. It may
-	// have been asked about, so no later rule releases it.
-	refused string
+	// refused is the verdict of the rules that denied a call
+	// [Engine.Reopen] read, with Held as the call was. It may have been
+	// asked about, so no later rule releases it.
+	refused *Verdict
 }
 
 // Who a decision names as its decider, in the session format's words.
@@ -899,12 +906,14 @@ func (e *Engine) Policy() Policy {
 // decided as the policy changes can see both, so a product that must not
 // straddle one replaces the policy between turns. The calls a run left
 // waiting are read again when [Engine.Release] answers them: a policy
-// that denies one, or asks about one that was only held, stops it. The
-// rules [Engine.Grant] and [Engine.GrantOver] added are part of the policy
-// replaced, so they end with it: a product that keeps an "always allow"
-// puts it into p, as it persists one into its settings. The scoped grants
-// [Engine.GrantSet] activated, the deferred calls and the review log are
-// untouched.
+// that denies one, or asks about one that was only held, stops it. They
+// are read again even when p is the policy already in force, so a host
+// whose hook or claim now answers otherwise says so with a SetPolicy:
+// nothing else tells the engine. The rules [Engine.Grant] and
+// [Engine.GrantOver] added are part of the policy replaced, so they end
+// with it: a product that keeps an "always allow" puts it into p, as it
+// persists one into its settings. The scoped grants [Engine.GrantSet]
+// activated, the deferred calls and the review log are untouched.
 //
 // The replacement is journaled through the observer as a rule change,
 // as [Engine.Grant] journals one, so a reader of the record takes the
@@ -933,6 +942,7 @@ func (e *Engine) SetPolicy(ctx context.Context, p Policy, reason string) error {
 	e.mu.Lock()
 	e.policy = clonePolicy(p)
 	e.gen++
+	e.replaced++
 	seq := e.enqueue(ctx, replaceVerdict(&kept, reason))
 	e.mu.Unlock()
 	e.report(ctx, seq)

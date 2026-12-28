@@ -735,8 +735,8 @@ func decodeNumbers(raw json.RawMessage) (any, error) {
 
 // recall returns what the engine remembers of a deferred call of the
 // run, or else what the pending call says of it, reporting false. A call
-// the engine does not remember, one deferred before a restart, carries the
-// loop's own record of a rewrite on PendingCall.Args, and its verdict is the one its decision carries,
+// the engine does not remember, one deferred before a restart, carries the loop's own record of a rewrite on
+// PendingCall.Args, and its verdict is the one its decision carries,
 // PendingCall.Decision, which agentturn/session reads back from the
 // record: the rule's reason, the subject, and whether the call was
 // only held beside an asked one.
@@ -764,7 +764,7 @@ func (e *Engine) recall(runID string, p agentturn.PendingCall) (deferredCall, bo
 		// engine's and are not on the decision.
 		d.allowed = strings.TrimPrefix(v.Reason, heldPrefix)
 		if why, ok := strings.CutPrefix(v.Reason, deniedPrefix); ok {
-			d.refused = why
+			d.refused = &Verdict{RunID: runID, CallID: call.CallID, Tool: call.Name, Action: agentturn.Block, By: ByPolicy, Held: true, Reason: why}
 		}
 	}
 	return d, false

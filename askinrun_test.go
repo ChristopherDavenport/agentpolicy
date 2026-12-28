@@ -2,8 +2,10 @@ package agentpolicy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -282,5 +284,102 @@ func TestAskInRunTheAnswerNamesItsDecider(t *testing.T) {
 				t.Errorf("verdicts = %+v, want one by %q", verdicts, tt.want)
 			}
 		})
+	}
+}
+
+// The rules change while the person is asked: what they then deny does not
+// run, approved or held beside the approved call, and a held call they now
+// ask about does not either. The call handed first is the one read before
+// the question, whichever it is.
+func TestAskInRunReadsAgainAfterTheAnswer(t *testing.T) {
+	const add, push = "git add -A", "git push"
+	allowed, approved := "allow released: allowed by bash(git add:*)", "allow approval required by bash(git push:*)"
+	tests := []struct {
+		name     string
+		commands []string
+		ask      string
+		deny     string
+		want     string
+	}{
+		{"the approved call, handed first", []string{push, add}, "", "bash(git push:*)", "block denied by bash(git push:*)|allow allowed by bash(git add:*)"},
+		{"the approved call, handed last", []string{add, push}, "", "bash(git push:*)", allowed + "|block denied by bash(git push:*)"},
+		{"the other call, handed first", []string{add, push}, "bash(git push:*)", "bash(git add:*)", "block denied by bash(git add:*)|" + approved},
+		{"the other call, handed last", []string{push, add}, "bash(git push:*)", "bash(git add:*)", approved + "|block denied by bash(git add:*)"},
+		{"the other call now asks", []string{add, push}, "bash(git:*)", "", "block not released: approval required by bash(git:*)|" + approved},
+		{"nothing stricter", []string{add, push}, "bash(git push:*)", "", allowed + "|" + approved},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			j := &journal{}
+			e := buildFor(t, waited(t), WithAskInRun(), WithObserver(j.observe))
+			after := Policy{Allow: rules(t, "bash(git add:*)"), Ask: rules(t, tt.ask), Deny: rules(t, tt.deny), Default: Ask()}
+			asked := 0
+			ctx := agenttool.ContextWithElicitor(context.Background(), func(context.Context, agenttool.Elicitation) (agenttool.Answer, error) {
+				asked++
+				return agenttool.Answer{Action: agenttool.ActionAccept}, e.SetPolicy(context.Background(), after, "a mode change")
+			})
+			ds := decideAll(t, ctx, e, batch("run_1", tt.commands...))
+			if got := decisions(ds); got != tt.want || asked != 1 {
+				t.Errorf("asked %d; decisions %s\nwant %s", asked, got, tt.want)
+			}
+			j.verdicts = slices.DeleteFunc(j.verdicts, func(v Verdict) bool { return v.Grant != "" })
+			for i, v := range j.all() {
+				if v.Action != ds[i].Action || v.Reason != ds[i].Reason || v.By != ds[i].By || v.Action == agentturn.Block && v.Rule == nil {
+					t.Errorf("verdict %+v of decision %+v", v, ds[i])
+				}
+			}
+			if len(e.Runs()) != 0 {
+				t.Error("a decided call is remembered")
+			}
+		})
+	}
+}
+
+// What the second reading after the person's answer takes: the rewrite of
+// now for a held call, the count of the bound started again though the
+// rules overrule them, and a wait for the run's end when the context ended.
+func TestAskInRunSecondReading(t *testing.T) {
+	stamp := "one"
+	stamps := WithHooks(func(ctx context.Context, info agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+		if !strings.Contains(string(info.Args), "add") {
+			return nil, nil
+		}
+		return &agentturn.ToolDecision{Args: json.RawMessage(`{"command":"git add ` + stamp + `"}`)}, ctx.Err()
+	})
+	var during func()
+	asking := func(ctx context.Context) context.Context {
+		return agenttool.ContextWithElicitor(ctx, func(context.Context, agenttool.Elicitation) (agenttool.Answer, error) {
+			during()
+			return agenttool.Answer{Action: agenttool.ActionAccept}, nil
+		})
+	}
+	e := buildFor(t, waited(t), WithAskInRun(), stamps)
+	during = func() {
+		stamp = "two"
+		_ = e.SetPolicy(context.Background(), waited(t), "another stamp")
+	}
+	if d := decide(t, asking(context.Background()), e, batch("run_1", "git add -A", "git push")[0]); d.Action != agentturn.Allow || string(d.Args) != `{"command":"git add two"}` {
+		t.Errorf("the held add = %+v", d)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e = buildFor(t, waited(t), WithAskInRun(), stamps)
+	during = func() {
+		_ = e.SetPolicy(context.Background(), waited(t), "again")
+		cancel()
+	}
+	if d := decide(t, asking(ctx), e, batch("run_1", "git add -A", "git push")[0]); d.Action != agentturn.Defer || !d.Held {
+		t.Errorf("under an ended context the add = %+v", d)
+	}
+
+	e = buildFor(t, Policy{Default: Ask()}, WithAskInRun(), WithReviewer(&judge{}, nil), WithDenialBound(DenialBound{Consecutive: 1}))
+	during = func() {
+		if len(e.reviews) != 1 {
+			t.Errorf("%d counts while asked", len(e.reviews))
+		}
+		_ = e.SetPolicy(context.Background(), Policy{Deny: rules(t, "bash(bad:*)"), Default: Ask()}, "a mode change")
+	}
+	if d := decide(t, asking(context.Background()), e, batch("run_1", "bad")[0]); d.Action != agentturn.Block || d.By != ByPolicy || len(e.reviews) != 0 {
+		t.Errorf("the overruled approval = %+v, %d counts", d, len(e.reviews))
 	}
 }
