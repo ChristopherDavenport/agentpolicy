@@ -36,6 +36,10 @@ versions may break the API.
   read again after the answer, by the same rule: what the rules now deny is
   blocked, approved or not, and a held call they now ask about is refused,
   `not released: <why it asks>`.
+- Fixed, breaking: a call the `WithReviewer` reviewer approved ran under the
+  rules read before it was asked. When the rules changed while it judged,
+  the call is read again: one now denied is blocked by the policy, and the
+  approval is neither reported nor counted. Otherwise the approval stands.
 - Changed: `SetPolicy` has the waiting calls read again even when it sets
   the same rules. A host whose hook or claim now answers otherwise calls it
   to say so.

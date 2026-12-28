@@ -736,6 +736,11 @@ too, though the rules of the moment come first: a call they now deny,
 or that is now the person's to answer, is decided so. An answer cut off
 by the end of the decision's context is not kept or counted.
 
+When the rules changed while the reviewer judged, a call it approved is
+decided again first, as in a [release](#release). A call now denied is
+blocked by the policy, and the approval is neither recorded nor counted.
+An approval of a call now allowed or still asked about stands.
+
 The **denial bound** is counted in the run as well, for each
 conversation, by the grant scope of the decision's context. Approvals
 and refusals count, and what is left to the person does not. The call
@@ -1851,7 +1856,8 @@ listed in the changelog as one.
   decision, so a held call ran though a rule now denied it or asked about
   it, and so did an approved call a rule now denied. The same holds for a
   call decided in the run once the person has answered ([Asking in the
-  run](#asking-in-the-run)). This is a breaking change.
+  run](#asking-in-the-run)) or a reviewer has approved it ([A reviewer in
+  the run](#a-reviewer-in-the-run)). This is a breaking change.
 - A host MAY reopen a run's end, to show its questions under the rules in
   force ([Release](#release)).
 

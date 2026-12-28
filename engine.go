@@ -1109,7 +1109,7 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 		if err != nil {
 			return nil, err
 		}
-		unread = failed && ctx.Err() != nil || !e.settle(ctx, info, &v, &out, &open)
+		unread = failed && ctx.Err() != nil || !e.settle(ctx, a, info, &v, &out, &open)
 	}
 	d := deferredCall{info: info, args: out.Args, open: open, scope: GrantScopeFromContext(ctx), rules: a, inherited: inheritedScopes(ctx)}
 	if out.Args != nil {
@@ -1689,7 +1689,7 @@ func (e *Engine) readSibling(ctx context.Context, a active, info agentturn.ToolC
 	sib := agentturn.ToolCallInfo{RunID: info.RunID, Turn: info.Turn, Call: c, Tool: e.sibling(ctx, c.Name), Args: callArgs(c), Batch: info.Batch, Index: i}
 	v := Verdict{RunID: info.RunID, Turn: info.Turn, CallID: c.CallID, Tool: c.Name, By: ByPolicy}
 	out, failed, open, err := e.evaluate(ctx, a, sib, &v)
-	if err != nil || failed && ctx.Err() != nil || !e.settle(ctx, sib, &v, &out, &open) {
+	if err != nil || failed && ctx.Err() != nil || !e.settle(ctx, a, sib, &v, &out, &open) {
 		return reading{}, false
 	}
 	r = reading{tool: sib.Tool, args: sib.Args, failed: failed, open: open, out: out, verdict: v}

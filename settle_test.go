@@ -1196,3 +1196,88 @@ func TestEveryAnswerNamesItsDecider(t *testing.T) {
 		}
 	}
 }
+
+// The rules change while the reviewer judges: a call they then deny is
+// blocked by the policy, and the approval is neither reported, counted nor
+// kept. An ask or an allow leaves the approval standing. The call is judged
+// for its own decision when handed first, and as a sibling when not.
+func TestReviewerApprovesUnderTheRulesInForce(t *testing.T) {
+	ctx := context.Background()
+	const approved = "allow by agent: approved by reviewer: why"
+	tests := []struct {
+		name    string
+		after   Policy
+		want    string
+		counted bool
+	}{
+		{"denied", Policy{Deny: rules(t, "bash(good:*)"), Default: Ask()}, "block by policy: denied by bash(good:*)", false},
+		{"asked about", Policy{Ask: rules(t, "bash(good:*)"), Default: Ask()}, approved, true},
+		{"allowed", Policy{Allow: rules(t, "bash(good:*)"), Default: Ask()}, approved, true},
+	}
+	for _, tt := range tests {
+		for _, commands := range [][]string{{"good"}, {"good", "no"}, {"ls", "good"}} {
+			t.Run(tt.name+" "+strings.Join(commands, ","), func(t *testing.T) {
+				var e *Engine
+				j, r := &journal{}, &judge{}
+				changing := ReviewerFunc(func(ctx context.Context, info agentturn.ToolCallInfo, v Verdict) (Review, error) {
+					if strings.Contains(string(info.Args), "good") {
+						after := tt.after
+						after.Allow = append(rules(t, "bash(ls:*)"), after.Allow...)
+						if err := e.SetPolicy(ctx, after, "a mode change"); err != nil {
+							t.Error(err)
+						}
+					}
+					return r.Review(ctx, info, v)
+				})
+				before := Policy{Allow: rules(t, "bash(ls:*)"), Deny: rules(t, "bash(no:*)"), Default: Ask()}
+				e = buildFor(t, before, WithReviewer(changing, nil), WithObserver(j.observe), WithDenialBound(DenialBound{Consecutive: 2}))
+				// One refusal is on the count, which an approval ends.
+				e.count("", false)
+				i := slices.Index(commands, "good")
+				infos := batch("run_1", commands...)
+				for _, info := range infos[:i] {
+					decide(t, ctx, e, info)
+				}
+				d := decide(t, ctx, e, infos[i])
+				if got := fmt.Sprintf("%s by %s: %s", actionName(d.Action), d.By, d.Reason); i == 0 && got != tt.want || i > 0 && d.Action == agentturn.Allow != tt.counted {
+					t.Errorf("decision = %s, want %s", got, tt.want)
+				}
+				if got := e.reviews[""].consecutive == 0; got != tt.counted {
+					t.Errorf("the approval counted = %t, want %t", got, tt.counted)
+				}
+				if got := len(e.settled) == 1; got != tt.counted {
+					t.Errorf("the approval kept = %t, want %t", got, tt.counted)
+				}
+				vs := slices.DeleteFunc(j.all(), func(v Verdict) bool { return v.Grant != "" || v.CallID != infos[i].Call.CallID })
+				if len(vs) != 1 || vs[0].Action != d.Action || vs[0].Reason != d.Reason || vs[0].By != d.By {
+					t.Fatalf("verdicts = %+v", vs)
+				}
+				if v := vs[0]; (v.By == ByAgent) != (v.JudgedBy != "") || (v.By == ByPolicy) != (v.Rule != nil) {
+					t.Errorf("verdict = %+v", vs[0])
+				}
+			})
+		}
+	}
+}
+
+// A context that ends as the approved call is read again decides nothing:
+// the approval is not kept or counted, and the call does not run.
+func TestReviewerApprovalUnderADoneContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var e *Engine
+	changed := false
+	r := ReviewerFunc(func(ctx context.Context, _ agentturn.ToolCallInfo, _ Verdict) (Review, error) {
+		changed = true
+		return Review{Outcome: Approved}, e.SetPolicy(ctx, Policy{Default: Ask()}, "a mode change")
+	})
+	e = buildFor(t, Policy{Default: Ask()}, WithReviewer(r, nil), WithHooks(func(context.Context, agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+		if changed {
+			cancel()
+		}
+		return nil, nil
+	}))
+	if d := decide(t, ctx, e, bash("c1", "good")); d.Action != agentturn.Defer || len(e.settled) != 0 || len(e.reviews) != 0 {
+		t.Errorf("decision = %+v, %d kept, %d counts", d, len(e.settled), len(e.reviews))
+	}
+}
