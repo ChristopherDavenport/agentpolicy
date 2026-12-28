@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.23 - 2026-12-27
 
 - Added: `WithReviewer(r, attended)`, a reviewer inside the run. The
   policy's own asks go to `r` when `Decide` reaches them: an approval
