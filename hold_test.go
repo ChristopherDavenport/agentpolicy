@@ -1004,7 +1004,7 @@ func TestReleaseFromTheDecision(t *testing.T) {
 		if err != nil || d.Action != agentturn.Defer {
 			t.Fatalf("%s: %+v, %v", info.Call.CallID, d, err)
 		}
-		end.Pending = append(end.Pending, agentturn.PendingCall{Call: info.Call, Reason: agentturn.PendingDeferred, Decision: d})
+		end.Pending = append(end.Pending, agentturn.PendingCall{Call: info.Call, Reason: agentturn.PendingDeferred, Tool: byDefault(info.Call).Tool, Decision: d})
 	}
 
 	j := &journal{}

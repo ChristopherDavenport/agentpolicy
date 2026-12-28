@@ -25,13 +25,24 @@ func answersResumed(ctx context.Context, e *Engine, r Reviewer, end *agentturn.R
 	return answers, err
 }
 
-// pendingEnd builds the RunEnd of a run that deferred the given calls.
+// pendingEnd builds the RunEnd of a run that deferred the given calls by
+// the default, as a record gives it: the tool and the decision with it.
 func pendingEnd(runID string, calls ...*openresponses.FunctionCall) *agentturn.RunEnd {
 	end := &agentturn.RunEnd{RunID: runID, Reason: agentturn.ReasonInputRequired}
 	for _, c := range calls {
-		end.Pending = append(end.Pending, agentturn.PendingCall{Call: c, Reason: agentturn.PendingDeferred})
+		end.Pending = append(end.Pending, byDefault(c))
 	}
 	return end
+}
+
+// byDefault is c deferred by the default.
+func byDefault(c *openresponses.FunctionCall) agentturn.PendingCall {
+	tool := agenttool.New(c.Name, "A tool", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil })
+	return agentturn.PendingCall{Call: c, Reason: agentturn.PendingDeferred, Tool: tool, Decision: deferredByDefault(c.Name)}
+}
+
+func deferredByDefault(tool string) *agentturn.ToolDecision {
+	return &agentturn.ToolDecision{Action: agentturn.Defer, Reason: "no rule allows " + tool + ": approval required by default", By: ByPolicy}
 }
 
 func TestAnswers(t *testing.T) {
@@ -188,15 +199,15 @@ func TestAnswersRecallsTheCallsOfItsOwnRun(t *testing.T) {
 	if len(seen) != 1 || !reflect.DeepEqual(seen[0], want) {
 		t.Errorf("reviewer saw %+v, want %+v", seen, want)
 	}
-	// A call of a run the engine has forgotten is reviewed with the
-	// call alone and an empty reason.
+	// A call of a run the engine has forgotten is reviewed with what its
+	// decision says.
 	seen = nil
 	deferOne()
 	e.Forget("run_1")
 	if _, err := answersResumed(ctx, e, reviewer, pendingEnd("run_1", c)); err != nil {
 		t.Fatal(err)
 	}
-	if want := (Verdict{RunID: "run_1", CallID: "c1", Tool: "bash", Action: agentturn.Defer, By: ByPolicy}); len(seen) != 1 || !reflect.DeepEqual(seen[0], want) {
+	if want := (Verdict{RunID: "run_1", CallID: "c1", Tool: "bash", Action: agentturn.Defer, Reason: want.Reason, By: ByPolicy}); len(seen) != 1 || !reflect.DeepEqual(seen[0], want) {
 		t.Errorf("after Forget the reviewer saw %+v, want %+v", seen, want)
 	}
 	// A call with no arguments is reviewed with an empty object, as the
@@ -235,7 +246,6 @@ func TestAnswersReviewsAHooksRewrite(t *testing.T) {
 		{name: "remembered", review: Review{Outcome: Approved}, wantSeen: rewritten, want: agentturn.ApproveWith("c1", json.RawMessage(rewritten)).WithBy(ByAgent)},
 		{name: "reviewer's own arguments", review: Review{Outcome: Approved, Args: json.RawMessage(`{"command":"true"}`)}, wantSeen: rewritten, want: agentturn.ApproveWith("c1", json.RawMessage(`{"command":"true"}`)).WithBy(ByAgent)},
 		{name: "forgotten, the loop's rewrite", forget: true, pending: json.RawMessage(rewritten), review: Review{Outcome: Approved}, wantSeen: rewritten, want: agentturn.ApproveWith("c1", json.RawMessage(rewritten)).WithBy(ByAgent)},
-		{name: "forgotten, no rewrite", forget: true, review: Review{Outcome: Approved}, wantSeen: model, want: agentturn.Approve("c1").WithBy(ByAgent)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -254,9 +264,8 @@ func TestAnswersReviewsAHooksRewrite(t *testing.T) {
 				seen = string(info.Args)
 				return tc.review, nil
 			})
-			end := &agentturn.RunEnd{RunID: "r", Reason: agentturn.ReasonInputRequired, Pending: []agentturn.PendingCall{
-				{Call: c, Reason: agentturn.PendingDeferred, Args: tc.pending},
-			}}
+			end := pendingEnd("r", c)
+			end.Pending[0].Args = tc.pending
 			answers, err := answersResumed(ctx, e, reviewer, end)
 			if err != nil {
 				t.Fatal(err)
@@ -340,7 +349,7 @@ func TestAnswersDenialBound(t *testing.T) {
 		}
 	}
 	// An approval resets the run of refusals.
-	e.ResetReviews()
+	e.ResetReviews(context.Background())
 	for _, r := range []Reviewer{refuse, refuse, approve, refuse, refuse} {
 		if _, err := answersResumed(ctx, e, r, pendingEnd("r", c)); err != nil {
 			t.Fatalf("interleaved: %v", err)
@@ -362,7 +371,7 @@ func TestAnswersDenialBound(t *testing.T) {
 		}
 	}
 	// The window slides: an old refusal falls out.
-	e.ResetReviews()
+	e.ResetReviews(context.Background())
 	for i, r := range []Reviewer{refuse, refuse, approve, approve, approve, refuse} {
 		if _, err := answersResumed(ctx, e, r, pendingEnd("r", c)); err != nil {
 			t.Errorf("sliding review %d: %v", i, err)
@@ -378,7 +387,7 @@ func TestAnswersDenialBound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.ResetReviews()
+	e.ResetReviews(context.Background())
 	if _, err := answersResumed(ctx, e, refuse, pendingEnd("r", c)); err != nil {
 		t.Errorf("after reset: %v", err)
 	}
@@ -422,7 +431,7 @@ func TestAnswersCutOffCalls(t *testing.T) {
 	// text that says so; the deferred call is reviewed as ever.
 	end := &agentturn.RunEnd{RunID: "r", Reason: agentturn.ReasonAborted, Pending: []agentturn.PendingCall{
 		{Call: fc("aborted"), Reason: agentturn.PendingAborted},
-		{Call: fc("deferred"), Reason: agentturn.PendingDeferred},
+		byDefault(fc("deferred")),
 		{Call: fc("unknown"), Reason: agentturn.PendingUnknown},
 		{Call: nil},
 	}}
@@ -852,7 +861,7 @@ func TestAnswersReviewsDispatchedHoldThatMayRunAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	end := &agentturn.RunEnd{RunID: "r", Reason: agentturn.ReasonInputRequired, Pending: []agentturn.PendingCall{
-		{Call: &openresponses.FunctionCall{CallID: "held", Name: "read", Arguments: `{}`}, Reason: agentturn.PendingDeferred, Tool: read, Dispatched: true},
+		{Call: &openresponses.FunctionCall{CallID: "held", Name: "read", Arguments: `{}`}, Reason: agentturn.PendingDeferred, Tool: read, Dispatched: true, Decision: deferredByDefault("read")},
 	}}
 	var reviewed []string
 	reviewer := ReviewerFunc(func(_ context.Context, info agentturn.ToolCallInfo, _ Verdict) (Review, error) {
@@ -946,7 +955,7 @@ func TestAnswersRefusesAReviewersRewriteOfACallThatMayHaveRun(t *testing.T) {
 		},
 		{
 			name:    "held after its dispatch, keyed, rewritten",
-			pending: agentturn.PendingCall{Call: fc("edit", `{"path":"notes.md"}`), Reason: agentturn.PendingDeferred, Dispatched: true, Tool: edit, IdempotencyKey: "r/c1"},
+			pending: agentturn.PendingCall{Call: fc("edit", `{"path":"notes.md"}`), Reason: agentturn.PendingDeferred, Dispatched: true, Tool: edit, IdempotencyKey: "r/c1", Decision: deferredByDefault("edit")},
 			args:    json.RawMessage(`{"path":"other.md"}`),
 			want:    agentturn.Output(openresponses.NewFunctionCallOutput("c1", cut)).WithBy(ByPolicy).WithReason(rewrote),
 			verdict: fmt.Sprintf("%v %s", agentturn.Block, rewrote),
@@ -1094,7 +1103,7 @@ func TestAnswersCutOffNonApprovalsSayTheCallMayHaveRun(t *testing.T) {
 		pending agentturn.PendingCall
 	}{
 		{"aborted", agentturn.PendingCall{Call: &openresponses.FunctionCall{CallID: "c1", Name: "read", Arguments: `{}`}, Reason: agentturn.PendingAborted, Tool: read}},
-		{"held after its dispatch", agentturn.PendingCall{Call: &openresponses.FunctionCall{CallID: "c1", Name: "read", Arguments: `{}`}, Reason: agentturn.PendingDeferred, Dispatched: true, Tool: read}},
+		{"held after its dispatch", agentturn.PendingCall{Call: &openresponses.FunctionCall{CallID: "c1", Name: "read", Arguments: `{}`}, Reason: agentturn.PendingDeferred, Dispatched: true, Tool: read, Decision: deferredByDefault("read")}},
 	} {
 		for _, tc := range tests {
 			t.Run(shape.name+"/"+tc.name, func(t *testing.T) {
@@ -1234,7 +1243,7 @@ func TestAnswersAgainAfterAResumeThatDidNotStart(t *testing.T) {
 		t.Errorf("verdicts once settled = %+v", j.all())
 	}
 	// The one refusal counts once: the next refusal reaches the bound.
-	next, err := e.Answers(ctx, refuse, pendingEnd("run_2", &openresponses.FunctionCall{CallID: "c2", Name: "bash", Arguments: `{}`}))
+	next, err := e.Answers(ctx, refuse, pendingEnd("run_2", &openresponses.FunctionCall{CallID: "c2", Name: "bash", Arguments: `{"command":"make"}`}))
 	if !errors.Is(err, ErrDenialBound) || !next[0].Terminate {
 		t.Errorf("the second refusal: %s, %v", dump(next), err)
 	}
@@ -1337,7 +1346,7 @@ func TestKeptAnswersBelongToTheirAnswer(t *testing.T) {
 	if len(j.all()) != 0 {
 		t.Errorf("a front's own answer reported %+v", j.all())
 	}
-	if again, err := e.Answers(ctx, refuse, pendingEnd("run_2", &openresponses.FunctionCall{CallID: "c2", Name: "bash", Arguments: `{}`})); !errors.Is(err, ErrDenialBound) || again == nil {
+	if again, err := e.Answers(ctx, refuse, pendingEnd("run_2", &openresponses.FunctionCall{CallID: "c2", Name: "bash", Arguments: `{"command":"make"}`})); !errors.Is(err, ErrDenialBound) || again == nil {
 		t.Fatalf("the next refusal: %v", err)
 	}
 	e.Forget("run_2")
@@ -1345,7 +1354,7 @@ func TestKeptAnswersBelongToTheirAnswer(t *testing.T) {
 	// Escalating: ForgetAnswers drops the kept answer, and the next
 	// reviewer is asked.
 	asked = 0
-	end = pendingEnd("run_3", &openresponses.FunctionCall{CallID: "c3", Name: "bash", Arguments: `{}`})
+	end = pendingEnd("run_3", &openresponses.FunctionCall{CallID: "c3", Name: "bash", Arguments: `{"command":"make"}`})
 	e.Answers(ctx, refuse, end)
 	e.ForgetAnswers("run_3")
 	answers, err := e.Answers(ctx, approve, end)
@@ -1355,7 +1364,7 @@ func TestKeptAnswersBelongToTheirAnswer(t *testing.T) {
 
 	// A grant since the answer was kept: the call is decided again.
 	asked = 0
-	end = pendingEnd("run_4", &openresponses.FunctionCall{CallID: "c4", Name: "bash", Arguments: `{}`})
+	end = pendingEnd("run_4", &openresponses.FunctionCall{CallID: "c4", Name: "bash", Arguments: `{"command":"make"}`})
 	e.Answers(ctx, refuse, end)
 	if err := e.Grant(ctx, rules(t, "bash(git status:*)")[0]); err != nil {
 		t.Fatal(err)
@@ -1400,7 +1409,7 @@ func TestAnswersFollowTheCallsToTheNextRun(t *testing.T) {
 		asked++
 		return Review{Outcome: Approved}, nil
 	})
-	call := &openresponses.FunctionCall{CallID: "c1", Name: "bash", Arguments: `{}`}
+	call := &openresponses.FunctionCall{CallID: "c1", Name: "bash", Arguments: `{"command":"make"}`}
 	end := pendingEnd("run_1", call)
 	first, _ := e.Answers(ctx, approve, end)
 	// The resume failed as it started: run_2 still lists the call.

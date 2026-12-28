@@ -95,7 +95,8 @@ answers through `Agent.Resume`. The default must be set: a deny list
 on its own never allows everything else by accident. `Engine.Would`
 gives the verdict `Decide` would, without the batch hold and without
 deciding anything, for a front that shows which rule will match before
-the call is made.
+the call is made. It is a preview: it asks no reviewer and uses up no
+approval, so nothing is to be run on its word.
 
 A deny with no specifier denies every call of its tool, so the tool is
 not offered at all: the model never sees it and plans nothing around
@@ -384,11 +385,46 @@ scope is the unscoped one, as before. Run every hook of the
 conversation, and `GrantSet` and `Revoke` for it, under the same
 context. A context derived from a scoped one carries the scope, so a
 sub-agent run from a tool call is decided under its parent's scope
-unless its context is given one of its own. `Engine.GrantsFor(ctx)`
+unless its context is given one of its own. A sub-agent with a scope of
+its own that should still have what its parent was granted runs under
+`ContextWithInheritedScope(ctx, parent)`: the parent's allow rules
+answer for it what no rule names, and lift none of the asks, and what it
+is granted stays its own. One engine's `Decide` is then every agent's
+hook. `Engine.GrantsFor(ctx)`
 lists the sets a call under `ctx` consults; `Engine.Grants` spans
 every scope.
 
 ## A reviewer instead of a human
+
+A reviewer answers what the policy asks about, while the run goes on or
+once it has ended waiting. In the run:
+
+```go
+eng, err := agentpolicy.Build(policy, matchers,
+	agentpolicy.WithReviewer(reviewer, func(ctx context.Context) bool { return personIsThere(ctx) }))
+```
+
+`Decide` puts the policy's own asks to it. An approval runs the call. A
+refusal goes back to the model, `Denied by reviewer: <reason>. Do not
+pursue the same outcome through a workaround, indirect execution or
+policy circumvention.`, and the run goes on. Anything else, a failure
+included, leaves the call to the person as if there were no reviewer, or
+refuses it when nobody is there. The person's own asks, rules of a
+source ranked above 0, never reach the reviewer, nor does a call a
+hook asks about, and a deny is a deny. Each call is judged once.
+
+After three refusals in a row, or ten in the last fifty, calls go to the
+person, with `Verdict.AtBound` set, and with nobody there the run ends.
+The count is the conversation's, its grant scope, and starts again when
+a person answers or at `Engine.ResetReviews(ctx)`, for a new message of
+theirs. A person who looks at a blocked call and wants it run says so
+with `Engine.ApproveOnce(ctx, call)`: the same tool with the same
+arguments is allowed once, whenever that is, and no rule is made.
+
+`Review.JudgedBy` names where the judgement can be read, the judge's own
+session say, and reaches the record as `judged_by`.
+
+On a run that ended waiting:
 
 ```go
 reviewer := classify.NewReviewer(model, "claude-sonnet-5", rubric, classify.WithTimeout(20*time.Second))
@@ -402,9 +438,9 @@ for end.Reason == agentturn.ReasonInputRequired {
 }
 ```
 
-`Answers` gives the reviewer each call the policy asked about as the
+`Answers` gives the reviewer each call the policy itself asked about as the
 hook saw it, with the verdict that deferred it, and returns one answer
-per pending call. An approval runs the call inside the loop, with the
+per pending call. The person's own asks are kept from this reviewer too. An approval runs the call inside the loop, with the
 reviewer's `Note` after the result when it gives one; the calls held
 behind it are released with it. A refusal, a timeout and a failed
 review each answer with a refusal the model reads, so nothing runs
@@ -416,7 +452,7 @@ When its tool says a second run is safe, `agenttool.ReplaySafe`, or
 safe under its first run's key, `ReplayKeyed`, and the loop carries
 that key, it is decided under the policy first, since a call a seeded
 transcript left may have been waiting on the user: it runs again when
-the policy allows it, goes to the reviewer when the policy asks, and is
+the policy allows it, goes to the reviewer when the policy itself asks, and is
 refused when the policy denies it. When the reviewer does not approve
 such a call, the model reads that it was cut off and may have run; an
 approval with other arguments than the call would run with is refused
@@ -436,7 +472,14 @@ call held after its dispatch is reviewed when it may run again and
 refused when it may not. After three consecutive refusals, or ten within the
 last fifty reviews, the refusals are built with `agentturn.Refuse`, so
 resuming with them appends the outputs and ends the run without a
-model call, and `ErrDenialBound` tells the front why.
+model call, and `ErrDenialBound` tells the front why. A call that is the
+person's, by their own ask or because a reviewer left it to them,
+`LeftToPerson`, is returned as `ErrUnanswered`; the front adds the
+person's answer to the others and calls `Release`. An answer the front
+builds that is not the person's says so with `WithBy`, since one by nobody
+is read as theirs. After a restart the engine decides a waiting call again
+to tell whose it is, for which it needs the call's tool, `WithTools`, and
+its decision; one it cannot tell is the person's.
 
 ## Guards
 
@@ -508,8 +551,8 @@ loop's recorder writes as the session format's `decision` entry on the
 call, Block as `reject` with the reason and Defer as `hold`, and the
 engine names itself there, so those entries read `by: policy`.
 
-The answers `Release` and `Answers` build name their decider through
-`agentturn.Answer.By`, `policy` for the engine's own and `agent` or
+The answers `Release` and `Answers` build name their decider, for a held
+call whoever allowed it, through `agentturn.Answer.By`, `policy` for the engine's own and `agent` or
 `human` for a reviewer's, as `Review.By` says, and `Verdict.By` says
 the same.
 
