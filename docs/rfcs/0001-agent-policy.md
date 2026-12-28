@@ -753,7 +753,9 @@ decided again ([Deciding a call](#deciding-a-call)), without asking the
 reviewer about the same arguments twice. A call now denied is blocked by
 the policy, and one now allowed runs by its rule: the approval is then
 neither recorded nor counted. It stands when the policy still asks what the
-reviewer may answer.
+reviewer may answer. An approval that stood when it was given stays counted
+when the rules change later in the same decision, while the reviewer judges
+another call; the call itself is blocked.
 
 The **denial bound** is counted in the run as well, for each
 conversation, by the grant scope of the decision's context. Approvals
