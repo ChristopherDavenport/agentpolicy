@@ -207,9 +207,10 @@ func (e *Engine) Release(ctx context.Context, end *agentturn.RunEnd, answers ...
 // release is Release, with the reason the held calls are refused for
 // when an answer stops the turn given as stop, or else naming the call
 // whose answer stopped it, and with settled naming the approvals that are
-// the policy's of this moment, which are not read again. It returns no
+// the policy's own and the generation of the rules it gave each under: one
+// is read again, as a held call is, only when that has passed. It returns no
 // answers only with the error of a ctx that ended while a call was read.
-func (e *Engine) release(ctx context.Context, end *agentturn.RunEnd, stop string, settled map[string]bool, answers ...agentturn.Answer) ([]agentturn.Answer, error) {
+func (e *Engine) release(ctx context.Context, end *agentturn.RunEnd, stop string, settled map[string]uint64, answers ...agentturn.Answer) ([]agentturn.Answer, error) {
 	if end == nil {
 		return answers, nil
 	}
@@ -237,11 +238,20 @@ func (e *Engine) release(ctx context.Context, end *agentturn.RunEnd, stop string
 		if i, ok := given[id]; ok {
 			if !placed[id] {
 				ans := answers[i]
-				if ans.Output == nil && !settled[id] {
-					var err error
-					if ans, err = e.approval(ctx, end.RunID, p, ans); err != nil {
-						return nil, err
+				var err error
+				switch gen, ours := settled[id]; {
+				case ans.Output != nil:
+				case !ours:
+					ans, err = e.approval(ctx, end.RunID, p, ans)
+				case gen != e.active(ctx).gen:
+					var again agentturn.Answer
+					again, err = e.releaseHeld(ctx, end.RunID, p, deferredCall{verdict: Verdict{Held: true}}, ans.Args)
+					if again.Output != nil {
+						ans = again
 					}
+				}
+				if err != nil {
+					return nil, err
 				}
 				out = append(out, ans)
 				placed[id] = true
@@ -262,7 +272,7 @@ func (e *Engine) release(ctx context.Context, end *agentturn.RunEnd, stop string
 			out = append(out, agentturn.Output(openresponses.NewFunctionCallOutput(id, heldStoppedText)).WithBy(ByPolicy).WithReason(stopReason))
 			continue
 		}
-		ans, err := e.releaseHeld(ctx, end.RunID, p, d)
+		ans, err := e.releaseHeld(ctx, end.RunID, p, d, nil)
 		if err != nil {
 			return nil, err
 		}

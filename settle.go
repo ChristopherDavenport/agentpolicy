@@ -37,7 +37,9 @@ import (
 // When the rules changed while r judged, a call it approved is read again
 // first, as a release reads it ([Engine.Release]): one they now deny is
 // blocked by the policy, and the approval is neither reported nor counted.
-// One they now allow or ask about runs, as r approved it.
+// One they now allow or ask about runs, as r approved it. A sibling the
+// policy allowed before r judged is read again too, and is blocked when the
+// rules now deny it or ask about it.
 //
 // What r leaves to the person stays theirs when the run ends waiting:
 // [Engine.Answers] does not put it to a reviewer, after a restart either.

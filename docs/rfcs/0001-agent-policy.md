@@ -739,7 +739,10 @@ by the end of the decision's context is not kept or counted.
 When the rules changed while the reviewer judged, a call it approved is
 decided again first, as in a [release](#release). A call now denied is
 blocked by the policy, and the approval is neither recorded nor counted.
-An approval of a call now allowed or still asked about stands.
+An approval of a call now allowed or still asked about stands. A call of
+the batch the policy allowed before the reviewer judged another is decided
+again too: one now denied is blocked, and so is one now asked about, with
+`not released: <why it asks>`.
 
 The **denial bound** is counted in the run as well, for each
 conversation, by the grant scope of the decision's context. Approvals
@@ -1163,6 +1166,16 @@ decided, and no claim and no hook is read again. A hook or a claim that
 answers otherwise under the same rules is therefore not seen, until the
 host replaces the policy, by an equal one if need be: a replacement always
 has the waiting calls read again.
+
+The same rule holds wherever a call runs on a decision made before a wait:
+a held or approved call at a release; a call approved, or held beside one,
+when the person is [asked in the run](#asking-in-the-run); a call a reviewer
+approves in the run, and the calls beside it; and a call that was cut off
+and that the policy allowed to run again before a reviewer judged another.
+Three waits are outside it, since the engine is not called after them: a
+nested call the loop itself asks a person about, a call a host's hook
+allowed after asking someone, and the time from a release or a decision to
+the run of the call.
 
 An approval without arguments is of those the engine last decided the call
 with, and the release MUST name them when the pending call carries others.

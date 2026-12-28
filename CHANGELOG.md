@@ -40,6 +40,11 @@ versions may break the API.
   rules read before it was asked. When the rules changed while it judged,
   the call is read again: one now denied is blocked by the policy, and the
   approval is neither reported nor counted. Otherwise the approval stands.
+  A call of its batch the policy allowed before is read again too, and is
+  blocked when the rules now deny it or ask about it.
+- Fixed, breaking: in `Engine.Answers`, a cut-off call the policy allowed to
+  run again ran though the rules changed while the reviewer judged another
+  call. It is read again, and refused as a held call is.
 - Changed: `SetPolicy` has the waiting calls read again even when it sets
   the same rules. A host whose hook or claim now answers otherwise calls it
   to say so.

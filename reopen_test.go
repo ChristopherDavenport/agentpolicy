@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1427,6 +1428,46 @@ func TestReopenedQuestionsOfAReviewer(t *testing.T) {
 			}), end)
 			if strings.Join(asked, " ") != tt.asked || (err == nil) != (tt.left == "") || err != nil && !strings.HasSuffix(err.Error(), ": "+tt.left) {
 				t.Errorf("asked about %v, %v", asked, err)
+			}
+		})
+	}
+}
+
+// The rules change while the reviewer judges the call after a cut-off one
+// the policy allowed to run again: that one is read again, and runs only
+// when they still allow it. Resumed reports what came of it.
+func TestAnswersReadsACutOffCallAgain(t *testing.T) {
+	ctx := context.Background()
+	const cut = "The call was cut off before it finished and may have run; it was not run again. "
+	safe := agenttool.New("read", "A tool", func(context.Context, agenttool.NoArgs) (string, error) { return "", nil },
+		agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return agenttool.ReplaySafe }))
+	call := &openresponses.FunctionCall{CallID: "c", Name: "read", Arguments: `{"path":"a"}`}
+	for name, tt := range map[string]struct {
+		after Policy
+		want  agentturn.Answer
+	}{
+		"denied": {Policy{Deny: rules(t, "read"), Default: Ask()}, refusedAnswer("c", "denied by read",
+			cut+"Denied by policy: denied by read. Do not pursue the same outcome through a workaround, indirect execution or policy circumvention.")},
+		"asked about":   {Policy{Ask: rules(t, "read"), Default: Ask()}, refusedAnswer("c", "not released: approval required by read", cut+"It now needs approval. Call it again to ask for approval.")},
+		"still allowed": {Policy{Allow: rules(t, "read"), Default: Ask()}, agentturn.Approve("c").WithBy(ByPolicy).WithReason("run again: replay safe; allowed by read")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := &journal{}
+			e := buildFor(t, Policy{Allow: rules(t, "read"), Default: Ask()}, WithObserver(j.observe))
+			infos := batch("run_1", "make")
+			end := pendingOf("run_1", infos, decideAll(t, ctx, e, infos))
+			end.Pending = slices.Insert(end.Pending, 0, agentturn.PendingCall{Call: call, Reason: agentturn.PendingUnknown, Tool: safe})
+			r := ReviewerFunc(func(context.Context, agentturn.ToolCallInfo, Verdict) (Review, error) {
+				return Review{Outcome: Approved}, e.SetPolicy(ctx, tt.after, "a mode change")
+			})
+			got, err := e.Answers(ctx, r, end)
+			if err != nil || len(got) != 2 || !reflect.DeepEqual(got[0], tt.want) || got[1].Output != nil {
+				t.Fatalf("answers = %s, %v\nwant first %s", dump(got), err, dump([]agentturn.Answer{tt.want}))
+			}
+			j.verdicts = nil
+			e.Resumed(ctx, end, got, &agentturn.RunEnd{RunID: "run_2"})
+			if vs := j.all(); len(vs) != 2 || vs[0].Reason != tt.want.Reason || (vs[0].Action == agentturn.Block) != (tt.want.Output != nil) {
+				t.Errorf("reported %s", reported(vs))
 			}
 		})
 	}

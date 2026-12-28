@@ -1281,3 +1281,44 @@ func TestReviewerApprovalUnderADoneContext(t *testing.T) {
 		t.Errorf("decision = %+v, %d kept, %d counts", d, len(e.settled), len(e.reviews))
 	}
 }
+
+// The rules change while the reviewer judges a sibling: the call the policy
+// allowed before is read again, and runs only when they still allow it.
+func TestASiblingsReviewOutlastsTheRules(t *testing.T) {
+	for name, tt := range map[string]struct {
+		after  Policy
+		cancel bool
+		want   string
+	}{
+		"denied":        {Policy{Deny: rules(t, "bash(ls:*)"), Default: Ask()}, false, "block denied by bash(ls:*)"},
+		"asked about":   {Policy{Ask: rules(t, "bash(ls:*)"), Default: Ask()}, false, "block not released: approval required by bash(ls:*)"},
+		"still allowed": {Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, false, "allow allowed by bash(ls:*)"},
+		"context ended": {Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, true, "defer held for approval: allowed by bash(ls:*)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var e *Engine
+			j, changed := &journal{}, false
+			r := ReviewerFunc(func(ctx context.Context, _ agentturn.ToolCallInfo, _ Verdict) (Review, error) {
+				changed = true
+				return Review{Outcome: Approved}, e.SetPolicy(ctx, tt.after, "a mode change")
+			})
+			hook := func(_ context.Context, info agentturn.ToolCallInfo) (*agentturn.ToolDecision, error) {
+				if tt.cancel && changed && info.Call.CallID == "call_a" {
+					cancel()
+				}
+				return nil, nil
+			}
+			e = buildFor(t, Policy{Allow: rules(t, "bash(ls:*)"), Default: Ask()}, WithReviewer(r, nil), WithHooks(hook), WithObserver(j.observe))
+			d := decide(t, ctx, e, batch("run_1", "ls", "make")[0])
+			if got := decisions([]*agentturn.ToolDecision{d}); got != tt.want || d.Held != tt.cancel {
+				t.Errorf("decision = %s held=%t, want %s", got, d.Held, tt.want)
+			}
+			vs := slices.DeleteFunc(j.all(), func(v Verdict) bool { return v.Grant != "" })
+			if len(vs) != 1 || vs[0].Action != d.Action || vs[0].Reason != d.Reason {
+				t.Errorf("verdicts = %+v", vs)
+			}
+		})
+	}
+}

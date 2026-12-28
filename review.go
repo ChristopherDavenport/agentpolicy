@@ -320,7 +320,9 @@ func cleanReason(reason string) string {
 //
 // The release decides again as Release does: a call r approves that the
 // rules in force now deny is refused, by the policy, and r's approval of it
-// is neither reported nor counted.
+// is neither reported nor counted. A cut-off call the policy allowed to run
+// again, before the rules changed while r judged another, is refused when
+// they now deny it or ask about it.
 //
 // Like Release, Answers changes nothing the run's resume decides: it
 // keeps each verdict it reached for a call, the reviewer's included,
@@ -344,8 +346,9 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 	}
 	ctx = inRun(ctx, end.RunID)
 	// settled names the approvals the engine gave a call it decided here,
-	// or under the rules of now, which the release does not decide again.
-	settled := make(map[string]bool)
+	// under the rules of gen, which the release does not decide again
+	// unless they changed while a reviewer judged another call.
+	settled := make(map[string]uint64)
 	answers := make([]agentturn.Answer, 0, len(end.Pending))
 	var (
 		outcomes []bool
@@ -373,9 +376,10 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 				continue
 			}
 			answers = append(answers, kept.answer)
-			settled[call.CallID] = !kept.reviewed
 			if kept.reviewed {
 				outcomes = append(outcomes, kept.verdict.Action == agentturn.Allow)
+			} else {
+				settled[call.CallID] = gen
 			}
 			continue
 		}
@@ -395,7 +399,7 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 			ans, cv, ask := e.cutOff(ctx, end.RunID, p)
 			if ask == nil {
 				answers = append(answers, ans)
-				settled[call.CallID] = true
+				settled[call.CallID] = gen
 				e.keepAnswer(end.RunID, answeredCall{answer: ans, verdict: cv, gen: gen})
 				continue
 			}

@@ -178,9 +178,10 @@ func (e *Engine) approval(ctx context.Context, runID string, p agentturn.Pending
 }
 
 // releaseHeld is the answer to a held call when the turn goes on: its
-// approval, or its refusal when the rules in force no longer allow it.
-func (e *Engine) releaseHeld(ctx context.Context, runID string, p agentturn.PendingCall, d deferredCall) (agentturn.Answer, error) {
-	now, _, err := e.readAgain(ctx, runID, p, d, nil)
+// approval, or its refusal when the rules in force no longer allow it. args
+// are those it would run with, nil for its own.
+func (e *Engine) releaseHeld(ctx context.Context, runID string, p agentturn.PendingCall, d deferredCall, args json.RawMessage) (agentturn.Answer, error) {
+	now, _, err := e.readAgain(ctx, runID, p, d, args)
 	switch {
 	case err != nil:
 		return agentturn.Answer{}, err

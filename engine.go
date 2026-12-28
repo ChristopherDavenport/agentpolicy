@@ -1121,6 +1121,12 @@ func (e *Engine) Decide(ctx context.Context, info agentturn.ToolCallInfo) (*agen
 		mine = &reading{tool: info.Tool, args: info.Args, own: true, out: out, verdict: v, failed: failed}
 	}
 	held := e.batchAsks(ctx, a, info, v.Action, unread, mine)
+	if e.reviewer != nil && v.Action == agentturn.Allow && !held {
+		// The rules may have changed while the reviewer judged a sibling.
+		if no, stopped := e.stopped(ctx, a, info, &v, &out, nil); stopped {
+			v.Held, held = false, no == nil // it waits when ctx ended
+		}
+	}
 	if e.askInRun && info.Parent == "" {
 		if decided, ok := e.askedInRun(ctx, a, info, &v, out, held); ok {
 			if v.AtBound && v.By == ByHuman {
