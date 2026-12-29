@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.24 - 2026-12-28
 
 - Fixed, breaking: a call that waited for an answer ran under rules that
   had changed meanwhile. When `SetPolicy`, a grant or a revocation changed them, or a
