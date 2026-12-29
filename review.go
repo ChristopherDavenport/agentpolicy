@@ -318,6 +318,12 @@ func cleanReason(reason string) string {
 // not answer is [ErrUnanswered], returned with the answers and joined
 // with [ErrDenialBound] when both hold.
 //
+// The release decides again as Release does: a call r approves that the
+// rules in force now deny is refused, by the policy, and r's approval of it
+// is neither reported nor counted. A cut-off call the policy allowed to run
+// again, before the rules changed while r judged another, is refused when
+// they now deny it or ask about it.
+//
 // Like Release, Answers changes nothing the run's resume decides: it
 // keeps each verdict it reached for a call, the reviewer's included,
 // until [Engine.Resumed] reports it, once the resumed run has taken the
@@ -338,10 +344,11 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 	if r == nil {
 		return nil, errors.New("agentpolicy: no reviewer")
 	}
-	if agentturn.RunIDFromContext(ctx) == "" {
-		// The lookup WithToolsFor names answers for the ended run.
-		ctx = agentturn.ContextWithRunID(ctx, end.RunID)
-	}
+	ctx = inRun(ctx, end.RunID)
+	// settled names the approvals the engine gave a call it decided here,
+	// under the rules of gen, which the release does not decide again
+	// unless they changed while a reviewer judged another call.
+	settled := make(map[string]uint64)
 	answers := make([]agentturn.Answer, 0, len(end.Pending))
 	var (
 		outcomes []bool
@@ -371,6 +378,8 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 			answers = append(answers, kept.answer)
 			if kept.reviewed {
 				outcomes = append(outcomes, kept.verdict.Action == agentturn.Allow)
+			} else {
+				settled[call.CallID] = gen
 			}
 			continue
 		}
@@ -390,6 +399,7 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 			ans, cv, ask := e.cutOff(ctx, end.RunID, p)
 			if ask == nil {
 				answers = append(answers, ans)
+				settled[call.CallID] = gen
 				e.keepAnswer(end.RunID, answeredCall{answer: ans, verdict: cv, gen: gen})
 				continue
 			}
@@ -457,7 +467,10 @@ func (e *Engine) Answers(ctx context.Context, r Reviewer, end *agentturn.RunEnd)
 		// The held calls wait for the person's answer too.
 		err = fmt.Errorf("%w: %s", ErrUnanswered, strings.Join(left, ", "))
 	} else {
-		answers, err = e.release(ctx, end, stop, answers...)
+		if answers, err = e.release(ctx, end, stop, settled, answers...); answers == nil {
+			// The context ended while a call was read again.
+			return nil, err
+		}
 	}
 	switch {
 	case bounded && err != nil:
@@ -749,7 +762,16 @@ func (e *Engine) recall(runID string, p agentturn.PendingCall) (deferredCall, bo
 			v.By = d.By
 		}
 	}
-	return deferredCall{info: agentturn.ToolCallInfo{RunID: runID, Call: call, Args: args}, verdict: v, args: p.Args}, false
+	d := deferredCall{info: agentturn.ToolCallInfo{RunID: runID, Call: call, Args: args}, verdict: v, args: p.Args}
+	if v.Held {
+		// The rule, the confinement and where it was judged were the
+		// engine's and are not on the decision.
+		d.allowed = strings.TrimPrefix(v.Reason, heldPrefix)
+		if why, ok := strings.CutPrefix(v.Reason, deniedPrefix); ok {
+			d.refused = &Verdict{RunID: runID, CallID: call.CallID, Tool: call.Name, Action: agentturn.Block, By: ByPolicy, Held: true, Reason: why}
+		}
+	}
+	return d, false
 }
 
 // openAgain reports whether a deferred call the engine no longer keeps is

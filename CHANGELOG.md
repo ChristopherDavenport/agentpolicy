@@ -5,6 +5,72 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed, breaking: a call that waited for an answer ran under rules that
+  had changed meanwhile. When `SetPolicy`, a grant or a revocation changed them, or a
+  new engine after a restart is given the end, `Engine.Release` and the
+  release in `Engine.Answers` now decide again, under the rules in force,
+  each held call they would release and each approval they are given, in the
+  grant scope the call was decided in, or the context's for a call the
+  engine does not remember. This only stops calls:
+  - one now denied is refused, by the policy, with the verdict's reason,
+    even when a person approved it. The model reads `The call waited for an
+    answer and did not run. Denied by policy: <reason>. Do not pursue the
+    same outcome through a workaround, indirect execution or policy
+    circumvention.`;
+  - one that cannot be evaluated is refused too. The model reads `The call
+    waited for an answer and did not run. <reason>.`;
+  - a held one now asked about is refused with the reason `not released:
+    <why it asks>`. The model reads `The call did not run: it now needs
+    approval. Call it again to ask for approval.`;
+  - for a call that may have run, `The call was cut off before it finished
+    and may have run; it was not run again.` stands in place of the words
+    that say it did not, and `It now needs approval. Call it again to ask
+    for approval.` follows it for a held one now asked about.
+
+  Under rules that did not change, for a call the engine remembers, no
+  claim and no hook is read again. `Resumed` reports each such refusal as a
+  block by the policy, with its rule, and with `Held` for a held call. RFC
+  0001 draft 0.7, Release.
+- Fixed, breaking: a call ran under the rules read before `Decide` waited: on
+  a person with `WithAskInRun`, on the `WithReviewer` reviewer, or on a hook
+  that asks someone, for the call or for one beside it. When the rules
+  changed meanwhile, a call that would run is now decided again. One now
+  denied is blocked, and an approval it had is neither reported nor counted.
+  An approval stands while the rules still ask, and neither the person nor
+  the reviewer is asked twice about the same arguments. A held call they now
+  ask about is asked about there and then. Hooks are called again, and only
+  when the rules did change. After four such decisions the call is blocked:
+  `<tool> call was not decided: the rules kept changing meanwhile`. A hook
+  that calls `SetPolicy` each time therefore has its calls blocked.
+- Fixed, breaking: in `Engine.Answers`, a cut-off call the policy allowed to
+  run again ran though the rules changed while the reviewer judged another
+  call. It is read again, and refused as a held call is.
+- Changed: `SetPolicy` has the waiting calls read again even when it sets
+  the same rules. A host whose hook or claim now answers otherwise calls it
+  to say so.
+- Changed: an approval without arguments names the arguments the engine
+  decided when the pending call carries others.
+- Changed: a new engine releases a held call with the arguments its own
+  hooks and the tool's claim give, from the model's, and no longer with the
+  rewrite on the record.
+- Changed: a new engine needs the tools of the calls it releases, on
+  `PendingCall.Tool` or through `WithTools` or `WithToolsFor`, when the call
+  has no `Subjects` splitter and claims are read. Without one the call is
+  refused: `<tool> call could not be evaluated: no tool of that name is
+  known`.
+- Changed: `Release` returns the context's error and no answers when the
+  context ends while it decides a call again.
+- Added: `Engine.Reopen(ctx, end)`, for a front that shows the questions
+  again after a restart. It returns the end's pending calls with the
+  `Args` and the `Decision` the rules in force give them, and the engine
+  remembers them. An asked call stays asked. A held one stays held or is
+  asked about. One now denied waits as held, `denied while it waited:
+  <reason>`, and `Release` refuses it. One that cannot be evaluated yet
+  stays as it was. The front gives the result to `Agent.SetPending`.
+- Changed: RFC 0001 is draft 0.7, with a "Changes since 0.6" section.
+
 ## v0.0.23 - 2026-12-27
 
 - Added: `WithReviewer(r, attended)`, a reviewer inside the run. The
