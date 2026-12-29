@@ -7,8 +7,11 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: agenttool v0.0.51, up from v0.0.33, agentturn v0.0.67, up
-  from v0.0.46, and openresponses v0.0.27, up from v0.0.23.
+- **Breaking.** The module requires Go 1.26 (was 1.25), as openresponses
+  does from v0.0.28. A module that requires this one has to declare Go 1.26
+  too.
+- Dependencies: agenttool v0.0.52, up from v0.0.33; agentturn v0.0.68, up
+  from v0.0.46; openresponses v0.0.28, up from v0.0.23.
 
 ## v0.0.24 - 2026-12-28
 
