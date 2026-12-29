@@ -9,7 +9,7 @@ and an observer so every verdict is recorded. The design is in
 ## Module
 
 - Module path: `github.com/ChristopherDavenport/agentpolicy`.
-- Go 1.25 is the floor. The root package name is `agentpolicy`.
+- Go 1.26 is the floor. The root package name is `agentpolicy`.
 - The root module depends on
   `github.com/ChristopherDavenport/openresponses`,
   `github.com/ChristopherDavenport/agenttool`,

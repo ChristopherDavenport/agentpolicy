@@ -1,6 +1,6 @@
-github.com/ChristopherDavenport/agenttool v0.0.33 h1:XpojPvXpo8Gn/mh999C5fgedLAVQaOdcV/QyOkeoWUE=
-github.com/ChristopherDavenport/agenttool v0.0.33/go.mod h1:JJN6Iv9kELMzE1uM17xjrSAx/NIw2JvsdA0ZnX4Ld+U=
-github.com/ChristopherDavenport/agentturn v0.0.46 h1:g+UbkuX79LKKVsPodVAWu8nQ0avupoOUDYif8XY9J+Y=
-github.com/ChristopherDavenport/agentturn v0.0.46/go.mod h1:jzJ+hd3YT+x5KEov+oRAcRgaeIgf7QUwSOqtHhOL758=
-github.com/ChristopherDavenport/openresponses v0.0.23 h1:uJ1sjZBbZx725yu/mV0esCuCQeCl/m552+R/c132C1E=
-github.com/ChristopherDavenport/openresponses v0.0.23/go.mod h1:oZT6GCySXw3+vL5LzrJrRI5qagBumqvwDZdp6Kr++a8=
+github.com/ChristopherDavenport/agenttool v0.0.52 h1:U8I5fxtRwsz8qIPIhF7EWMQf747ISFkIbSdkHyf2E5U=
+github.com/ChristopherDavenport/agenttool v0.0.52/go.mod h1:HA4bdT/zAW/UCWwKB+ATRYaCWYhzB7XSvTo0x6q9+N8=
+github.com/ChristopherDavenport/agentturn v0.0.68 h1:ZCCgTK+Q0YWS9cNfwqb85izsa4jNisQ0g1Ig0tjBu9Y=
+github.com/ChristopherDavenport/agentturn v0.0.68/go.mod h1:yT6NTmuxCXjf40I2f7WHkug2lMXiBRT12bnq4HMq9gY=
+github.com/ChristopherDavenport/openresponses v0.0.28 h1:kpJC5vTPAeSoSQ6fH3qi2DHedbtbLvzshk0ECoKiuko=
+github.com/ChristopherDavenport/openresponses v0.0.28/go.mod h1:u38lR6g+XePqREBBwsCPqaspY/cqHzsgj857Pd4OCQs=
