@@ -222,6 +222,25 @@
       ]
     },
     {
+      "name": "an implied call of a claim is held to deny and ask rules, and needs no allow of its own",
+      "matchers": {"bash": {"match": "glob", "field": "command"}, "read": {"match": "glob", "field": "path"}},
+      "policy": {"allow": "bash(timeout 5 go test:*) bash(rm:*) bash(env:*)", "deny": "bash(rm -r *) read(.env)", "ask": "bash(git push:*)", "default": "ask"},
+      "calls": [
+        {"tool": "bash", "args": {"command": "timeout 5 go test ./..."}, "facts": {"calls": [{"args": {"command": "timeout 5 go test ./..."}, "text": "timeout 5 go test ./..."}, {"args": {"command": "go test ./..."}, "text": "go test ./...", "implied": true}]},
+         "want": {"action": "allow", "rule": "bash(timeout 5 go test:*)", "reason": "allowed by bash(timeout 5 go test:*)", "subject": "timeout 5 go test ./..."}},
+        {"tool": "bash", "args": {"command": "env rm -r x"}, "facts": {"calls": [{"args": {"command": "env rm -r x"}, "text": "env rm -r x"}, {"args": {"command": "rm -r x"}, "text": "rm -r x", "implied": true}]},
+         "want": {"action": "block", "rule": "bash(rm -r *)", "reason": "denied by bash(rm -r *) on \"rm -r x\"; nothing in this command ran, including \"env rm -r x\"", "subject": "rm -r x"}},
+        {"tool": "bash", "args": {"command": "env git push"}, "facts": {"calls": [{"args": {"command": "env git push"}, "text": "env git push"}, {"args": {"command": "git push"}, "text": "git push", "implied": true}]},
+         "want": {"action": "defer", "rule": "bash(git push:*)", "reason": "approval required by bash(git push:*)", "subject": "git push"}},
+        {"tool": "bash", "args": {"command": "nohup rm x"}, "facts": {"calls": [{"args": {"command": "nohup rm x"}, "text": "nohup rm x"}, {"args": {"command": "rm x"}, "text": "rm x", "implied": true}]},
+         "want": {"action": "defer", "reason": "no rule allows bash: approval required by default", "subject": "nohup rm x"}},
+        {"tool": "bash", "args": {"command": "env x"}, "facts": {"calls": [{"args": {"command": "env x"}, "text": "env x"}, {"tool": "read", "args": {"path": ".env"}, "text": "read .env", "implied": true}]},
+         "want": {"action": "block", "rule": "read(.env)", "reason": "denied by read(.env) on \"read .env\"; nothing in this command ran, including \"env x\"", "subject": "read .env"}},
+        {"tool": "bash", "args": {"command": "sudo rm x"}, "facts": {"calls": [{"args": {"command": "rm x"}, "text": "rm x", "implied": true}]},
+         "want": {"action": "defer", "reason": "no rule allows bash: approval required by default"}}
+      ]
+    },
+    {
       "name": "a claim of nothing, or an error, blocks the call",
       "policy": {"allow": "shell", "default": "allow"},
       "calls": [
