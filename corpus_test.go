@@ -185,9 +185,10 @@ type corpusSubject struct {
 // state.
 type corpusFacts struct {
 	Calls *[]struct {
-		Tool string          `json:"tool"`
-		Args json.RawMessage `json:"args"`
-		Text string          `json:"text"`
+		Tool    string          `json:"tool"`
+		Args    json.RawMessage `json:"args"`
+		Text    string          `json:"text"`
+		Implied bool            `json:"implied"`
 	} `json:"calls"`
 	Rewrite json.RawMessage `json:"rewrite"`
 	Hint    bool            `json:"hint"`
@@ -484,7 +485,7 @@ func runDecisionCase(t *testing.T, defaults map[string]corpusMatcher, tc decisio
 				if f.Calls != nil {
 					out.Calls = []agenttool.FactCall{}
 					for _, c := range *f.Calls {
-						out.Calls = append(out.Calls, agenttool.FactCall{Tool: c.Tool, Args: c.Args, Text: c.Text})
+						out.Calls = append(out.Calls, agenttool.FactCall{Tool: c.Tool, Args: c.Args, Text: c.Text, Implied: c.Implied})
 					}
 				}
 				return out, nil

@@ -1855,7 +1855,12 @@ func (e *Engine) split(ctx context.Context, a active, info agentturn.ToolCallInf
 // claimed call naming another tool borrows none of that tool's allows:
 // it is an ordinary subject of an unknown tool, [claimedTool], which no
 // rule names, so the default decides it, and a constraint under the
-// tool it names, so that tool's deny and ask rules still hold it. Facts
+// tool it names, so that tool's deny and ask rules still hold it. A
+// call the claim marks as implied by another of its calls is a constraint
+// only, under the tool it names or the called one: the call that implies it
+// is a subject of its own, so an allow of `env rm x` is still one, and a
+// deny of `rm x` refuses it. A claim of implied calls alone is decided on
+// the call itself first, as constraints alone are. Facts
 // that are hints are constraints after the call itself, so they make
 // the call stricter and never decide it, and their rewrite, which
 // agenttool.FactsOf drops, is not taken. A claim of no calls is an
@@ -1875,8 +1880,15 @@ func claimSubjects(f agenttool.Facts, name string, args json.RawMessage) ([]Subj
 		return []Subject{{Args: args}}, f.Rewrite, nil
 	}
 	out := make([]Subject, 0, len(f.Calls))
+	if !slices.ContainsFunc(f.Calls, func(c agenttool.FactCall) bool { return !c.Implied }) {
+		out = append(out, Subject{Args: args})
+	}
 	for _, c := range f.Calls {
-		if c.Tool == "" || c.Tool == name {
+		switch {
+		case c.Implied:
+			out = append(out, Subject{Args: c.Args, Tool: c.Tool, Text: c.Text, Constrain: true})
+			continue
+		case c.Tool == "" || c.Tool == name:
 			out = append(out, Subject{Args: c.Args, Text: c.Text})
 			continue
 		}

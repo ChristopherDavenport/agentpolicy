@@ -1,6 +1,6 @@
 # RFC 0001: Agent Policy
 
-Status: draft 0.7
+Status: draft 0.8
 Author: Christopher Davenport
 Discussion: to be opened against this repository. The Go module at its
 root is the reference binding. agentturn RFC 0001 is the loop whose
@@ -314,6 +314,14 @@ registered no splitter, is split by the claim:
   is put after that subject as a constraint under `T`, so `T`'s deny
   and ask rules still hold it. A tool that claims to read `.env` is
   denied by `deny read(.env)`, and is not allowed by `allow read`;
+- a claimed call marked *implied*, what another call of the claim starts
+  or its other name, is a constraint alone, under the tool it names or
+  `N`: the call that implies it is a subject of its own. A claim of
+  `env rm x` with an implied `rm x` is refused by `deny bash(rm:*)`, and
+  an `allow bash(env:*)` still allows it where nothing denies or asks
+  about `rm`. Read without the mark it would be an ordinary subject, which
+  is only stricter. When every call is implied, the call itself is
+  decided first;
 - absent calls are the call itself;
 - an empty list, or an error, blocks the call as a failed splitter
   does, `E` being `facts claim returned no calls` for the empty list;
@@ -1840,7 +1848,7 @@ the splitter returns, one subject of the call's own arguments when absent;
 `subjects_error`, the splitter's error text; `confined`, present
 when the tool says the call runs confined, with what confines it, `""`
 for nothing named; and `facts`, present when the tool claims facts for
-the call: `calls`, an array of `{"tool"?, "args", "text"?}`, absent for
+the call: `calls`, an array of `{"tool"?, "args", "text"?, "implied"?}`, absent for
 the call itself; `rewrite`; `hint`; and `error`, the claim's error
 text. A tool claims when any call of it in the case has `facts`, and
 its calls without the member claim the call itself. A call MAY also
@@ -1874,6 +1882,11 @@ when a rule is added or changed, a reason text included, since the
 model reads it; a rule's removal, or a change that makes a conforming
 engine non-conforming, is a breaking change to the module and is
 listed in the changelog as one.
+
+## Changes since 0.7
+
+- A claimed call marked *implied* is a constraint alone
+  ([Claims](#claims)). The corpus gains `implied` on a claim's call.
 
 ## Changes since 0.6
 

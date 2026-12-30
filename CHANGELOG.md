@@ -5,6 +5,13 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: a call that a tool's facts claim marks `Implied` (agenttool), such
+  as the `rm x` that `env rm x` starts, is held to deny and ask rules and
+  needs no allow of its own. RFC 0001 draft 0.8.
+- Dependencies: agenttool with `FactCall.Implied`.
+
 ## v0.0.25 - 2026-12-28
 
 - **Breaking.** The module requires Go 1.26 (was 1.25), as openresponses
