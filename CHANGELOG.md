@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.26 - 2026-12-29
 
 - Added: a call that a tool's facts claim marks `Implied` (agenttool), such
   as the `rm x` that `env rm x` starts, is held to deny and ask rules and
